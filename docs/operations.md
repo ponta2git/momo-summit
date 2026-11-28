@@ -17,13 +17,21 @@ Fly.io と Neon を操作する手順をまとめる。構成と、その理由�
 |---|---|
 | 通常 PR | Linux で本番と同じ `CGO_ENABLED=0` を使い、Go のテストと vet を実行する。Dockerfile、ビルド対象を決める `.dockerignore`、Go の依存定義、CI を変更した PR では最終 image も検査する。 |
 | release PR | マージ予定のコードで同じチェックと最終 image の Trivy 検査を行う。修正版のある HIGH・CRITICAL が残るとマージを止める。 |
-| `main` へのマージ後 | 実際の commit で再検証し、合格した image アーカイブを GHCR に登録する。Actions の `Release / Verify` のサマリーに commit と image digest が出る。 |
+| `main` へのマージ後 | 実際の commit で再検証し、合格した image を GHCR に登録する。Actions の `Release / Verify` に commit と digest が表示され、`Deploy to Fly` が本番承認を待つ。 |
 
 CI には GHCR のパッケージ作成を許可する。PR は読み取り専用で実行し、GHCR への書き込みは `main` のリリース候補だけに許可する。本番への切り替えは次の手順で行う。
 
 Go バイナリの指摘は、本番と同じ Go バージョンで `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 govulncheck ./...` を使うと、影響する関数の呼び出し経路を調べられる。標準ライブラリの修正は builder の Go を更新して取り込む。
 
 ## deploy
+
+### GitHub の初回設定
+
+Settings → Environments に `production` を作り、**Required reviewers** に本番配備の承認者を登録する。Deployment branches は `main` のみに制限し、管理者による保護ルールのバイパスを無効にする。一人でマージと承認を担当する場合は自分を reviewer に登録し、Prevent self-review をオフにする。
+
+この Environment の secrets に `FLY_APP` と `FLY_API_TOKEN`（対象 app 専用の有効期限付き deploy token）を登録する。週次検査は別の `production-read` を使う。Bot と DB の認証情報は Fly 側に置く。
+
+### リリースごとの承認
 
 deploy するのは、起動して Discord に接続したまま動き続けることを確かめた版だけにする。起動直後に 0 で終了する版を出すと、Machine は再起動されず停止したままになる。
 
@@ -46,31 +54,14 @@ deploy するのは、起動して Discord に接続したまま動き続ける�
    fly secrets set --stage SUMMIT_CONFIG_TOML=- -a "${FLY_APP:?}" < private/config/production.toml
    ```
 
-5. 配備する `main` の commit を checkout し、その commit の成功した `Release / Verify` サマリーから `RELEASE_IMAGE` に `ghcr.io/<owner>/<repo>@sha256:…` を設定する。運用 PC で Skopeo を使い、検査済み image を同じ digest のまま Fly registry にコピーする。非公開の GHCR パッケージには事前に読み取り権限でログインする。以下はリポジトリ直下で実行する。
+5. Actions の対象 run で `Release / Verify` の commit と digest を確認し、**Review deployments → production → Approve and deploy** を選ぶ。この承認で、その候補の Fly 配備を許可する。`Deploy to Fly` が同じ digest を Fly registry にコピーし、対象 commit の `fly.toml` で自動配備する。ジョブは配備の直前に禁止時間帯と最新の `main` を再確認する。時間帯で停止した場合は窓が明けてから失敗ジョブを再実行し、より新しい commit があればそちらの run を承認する。
 
-   ```sh
-   (
-     set -eu
-     : "${FLY_APP:?}" "${RELEASE_IMAGE:?}"
-     printf '%s\n' "$RELEASE_IMAGE" | grep -Eq '^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$'
-     digest=${RELEASE_IMAGE##*@}
-     revision=$(git rev-parse HEAD)
-     git diff --quiet HEAD -- fly.toml
-     test "$(skopeo inspect --format '{{index .Labels "org.opencontainers.image.revision"}}' "docker://$RELEASE_IMAGE")" = "$revision"
-     fly auth docker
-     skopeo copy --preserve-digests "docker://$RELEASE_IMAGE" "docker://registry.fly.io/$FLY_APP:$revision"
-     fly deploy --image "registry.fly.io/$FLY_APP@$digest" --ha=false -a "$FLY_APP"
-   )
-   ```
-
-6. 結果を確認する。health check を置いていないので、deploy が成功しても Bot が動いているとは限らない。
+6. CI は Machine が 1 台で、検査済み digest を使って `started` になったことを確認する。停止中だった Machine は、配備後も同じ ID で候補の digest になった場合に一度だけ起動する。Bot の機能は、今回の起動ログと Discord コマンドへの応答で確かめる。
 
    ```sh
    fly status -a "${FLY_APP:?}"
    fly logs -a "${FLY_APP:?}"
    ```
-
-   Machine が 1 台だけで `started` になっていること、`fly machine list --json -a "${FLY_APP:?}"` の `image_ref.digest` が配備した digest と一致すること、今回の起動のログに起動処理の完了が出ていること、Discord で Bot がコマンドに応答することを見る。
 
 ## 稼働イメージの再検査
 
@@ -80,7 +71,7 @@ deploy するのは、起動して Discord に接続したまま動き続ける�
 
 ## rollback
 
-戻す先の image を deploy した commit の `fly.toml` を使い、image を指定して deploy し直す。確認は deploy と同じである。
+緊急の手動 rollback は、戻す先の digest と設定について本番操作の承認を得てから行う。戻す先の image を deploy した commit の `fly.toml` を使い、image を指定して deploy し直す。Machine が 1 台で `started` になり、戻した digest と Discord の応答を確認する。
 
 ```sh
 fly deploy --image <戻す先の image> --ha=false -a "${FLY_APP:?}"
