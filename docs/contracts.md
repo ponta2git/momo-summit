@@ -65,7 +65,7 @@ schema と migration は `momo-db` が所有し、`momo-result` と同じ Postgr
 
 Go 版が読み書きするテーブルは `members`、`sessions`、`weekly_ask_schedules`、`responses`、`held_events`、`held_event_participants`、`discord_notifications` の 7 つである（履歴整理時の旧子行削除のみ `discord_notification_parts` も対象にする）。
 
-- **前提とする schema**: `momo-db` の migration `0103`〜`0106` まで適用済みの canonical UUID schema を前提とする。起動時に上記 7 テーブルの構成が前提に合わない場合は、設定不備と同様に Discord へ接続せず 0 以外で終了する（`momo-result` 専用テーブルの検査までは行わない）。
+- **前提とする schema**　`momo-db` の migration `0103`〜`0106` 適用済みの canonical UUID schema を使用する。Bot の SQL と共有 DB の互換性は、その DDL を適用した PostgreSQL で読み書きして確かめる。対象 DB に必要な migration が適用済みであることは、配備の承認前に `momo-db` の適用履歴で確認する。[配備手順](./operations.md#リリースごとの承認)
 - **内部 UUID と `legacy_id`**: canonical schema の主キーは `uuid`、外部参照用エイリアスは `legacy_id`（text）である。新規作成する `sessions`・`responses`・`held_events`・`members` は生成した UUID の文字列表記を `legacy_id` にも保存し、過去の `legacy_id` は変更しない。
 - **メンバー同期**: `members` は `momo-result` と共有する。`display_name` の上限は 32 文字（`varchar(32)`）であり、起動時の設定検証に含める。起動時に設定の固定 4 名の ID と表示名を整合し、設定から消えた既存行の削除や過去 ID の再利用はしない。固定メンバーの入れ替えは進行中の募集がないときに行う（[operations.md](./operations.md#設定と-secret-の変更)）。
 - **旧データ互換**:

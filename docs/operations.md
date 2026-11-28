@@ -47,7 +47,7 @@ deploy するのは、起動して Discord に接続したまま動き続ける�
    fly releases --image -a "${FLY_APP:?}"
    ```
 
-3. schema の変更を伴う場合は、`momo-db` の migration を先に本番へ適用する。先に適用できるのは、いま動いている Bot と `momo-result` の両方がそのまま動く変更だけである。
+3. 配備を承認する前に、Bot の接続先となる本番 DB の `momo-db` 適用履歴で、候補版に必要な migration（Go 版の初回は `0106` まで）が適用済みであることを確認する。未適用分があれば `momo-db` 側で先に適用し、履歴を再確認する。先に適用できるのは、稼働中の Bot と `momo-result` がともに動作する変更に限る。[共有 DB の契約](./contracts.md#スキーマ前提と-id-互換性)
 4. 設定を変えた場合は、変更前の本文を `private/` に別名で残してから stage する。
 
    ```sh

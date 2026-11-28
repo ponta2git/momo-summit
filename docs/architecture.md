@@ -30,7 +30,7 @@
 |---|---|
 | **機能適合性** | `internal/attendance` の純粋関数と単一スナップショット時刻により、締切・順延・リマインド省略・キャンセルの境界判定を外部 I/O なしで検証可能にする。 |
 | **性能効率性** | Discord 初期応答（ack）を専用 REST 経路で業務 DB・キュー・outbox から切り離す。待機中は次回起床用タイマ 1 本のみで定期クエリを発行せず、256 MB Machine と Neon Scale to Zero に適合させる。 |
-| **互換性** | `momo-db` 共有 DB で `family = 'attendance'` に隔離し、PgBouncer Transaction Pooler 互換の実行モードと加法的 migration に耐えるスキーマ部分集合検証を採用する。 |
+| **互換性** | `momo-db` 共有 DB の出欠通知を `family = 'attendance'` に隔離し、PgBouncer Transaction Pooler 互換の実行モードを使う。共有 DDL での Bot の読み書きは CI、対象 DB の migration 適用状況は配備時に確認する。 |
 | **インタラクション能力** | 公開メッセージ再描画と不可逆操作の確認ダイアログを分離し、業務受付前・停止中・権限外・期限切れ・着手後の結果不明を適切な ephemeral 応答へ振り分ける。 |
 | **信頼性** | 強制終了後も DB から完全再開し、起動時に最新募集と親 Session の再描画を修復する。一時障害はプロセス内バックオフで継続し、signal 時は有限予算でドレイン、Gateway 恒久切断時はゾンビ化せず終了する。 |
 | **セキュリティ** | 入口検証通過前の DB アクセスを 0 とし、メンション許可リスト・`Secret` 型・元エラー非保持の境界エラー型・SDK ログの属性許可リストで秘匿情報流出を遮断する。 |
@@ -49,7 +49,7 @@
 | `main` | 設定検証・起動前前提チェック/回復・各 `Options` の組立・signal と終了コードを司る | 全 6 パッケージ | なし |
 | `internal/config` | 必須 3 環境変数・TOML・`Tuning` 不変条件を検証し、秘匿済み設定またはエラーを返す | なし | `go-toml/v2` |
 | `internal/attendance` | 出欠の業務型・JST 日時・`Date`・`WeekKey`・判定・通知モデルを標準ライブラリだけで表現する | なし | なし（stdlib のみ） |
-| `internal/postgres` | 共有 DB のスキーマ検証・ユースケース単位 Tx・出欠専用 outbox の全 SQL を閉じ込める | `attendance` | `pgx/v5`, `google/uuid` |
+| `internal/postgres` | 共有 DB の起動時復旧・ユースケース単位 Tx・出欠専用 outbox の全 SQL を閉じ込める | `attendance` | `pgx/v5`, `google/uuid` |
 | `internal/discord` | `disgo` の `gateway`・`rest`・`discord` データ型を包み、独立 ack・安全なメンション・Gateway 終了分類・秘匿ログ/エラーを保証する | なし | `disgo`, `snowflake/v2`, `gorilla/websocket` |
 | `internal/ui` | 永続状態から Discord 文面・ボタン・コマンドを構築し、`custom_id` を厳密解析する | `attendance`, `discord` | `google/uuid` |
 | `internal/bot` | 稼働中の Interaction 受付・単一書込みループ・再描画・コマンド同期補完・ドレインを駆動する | `attendance`, `ui`, `discord` | なし |
@@ -142,11 +142,10 @@ attendance ──► (stdlib ONLY)
   - `payload` は表示名・描画済み文面を含まない最小 JSON とし、Session 単位の通知取消は `attendance.SessionNoticeKinds()` から生成した既知 `dedupe_key` 配列の完全一致（`= ANY`）で行う。
   - `internal/postgres/sql_guard_test.go` が `internal/postgres` の SQL 文字列に対して禁止構文（文頭非 LOCAL `SET`、`LISTEN`/`NOTIFY`/`PREPARE`/`pg_advisory`/SQL 時刻関数）と `'attendance'` の記載漏れを静的検査する。`result` 行への非干渉は実 PostgreSQL 統合テストで最終検証する。
 
-### 起動時スキーマ検証と暫定切替残存チェック
+### 共有 DB の互換性と切替期間の起動処理
 
-- 検証対象は `momo-db` の出欠系 7 テーブルと旧子行整理用の `discord_notification_parts` に限定し、`momo-result` 専用テーブルや migration 履歴は検査しない。
-- `momo-db` の先行加法的 migration に耐えるため、完全一致ではなく「依存するテーブル・必須列の存在と型系統・NULL 互換性・INSERT 先の未知列の NULL/DEFAULT 性・依存する一意インデックスの存在」の部分集合照合を設計方針とする（CHECK 制約の列挙値は実 PostgreSQL 統合テストで検証する）。
-- 暫定切替残存チェックは旧版固有の状態（`POSTPONE_VOTING`・`CANCELLED`・`family = 'attendance'` の `IN_FLIGHT`）を毎起動時に検出して終了コード 4 とする。初回切替・切戻し時の全状態 0 件確認は [operations.md](./operations.md#旧-summit-からの切替) に従って別途行い、同節削除と同時に暫定チェックも撤去する。
+- スキーマ定義の正本は `momo-db` に置く。CI では共有 DDL に対して Bot の SQL を実行し、保存結果・一意制約による拒否・既存データの読取りを確認する。配備時は対象 DB の migration 適用履歴を確認する。[共有 DB の契約](./contracts.md#スキーマ前提と-id-互換性)
+- 旧版との切替期間中は、起動時復旧の前に旧版固有の Session 状態（`POSTPONE_VOTING`・`CANCELLED`）と `family = 'attendance'` の `IN_FLIGHT` 通知を確認し、残っていれば終了コード 4 で停止する。初回切替・切戻し時には運用手順に従って全対象の残存 0 件を別途確認し、切替手順の撤去と同時にこの暫定検査も外す。[旧版からの切替](./operations.md#旧-summit-からの切替)
 
 ---
 
@@ -157,7 +156,7 @@ attendance ──► (stdlib ONLY)
 起動前の前提検証と一時障害バックオフは `main` が担い、検証・回復済みのアダプタを `bot.Run` へ渡す。
 
 1. **初期化・設定検証（`main`）**: stdout JSON `log/slog`（`slog.SetDefault`）と `SIGTERM`/`SIGINT` 監視を用意し、`config.Load` と `Tuning.Validate` を実行する。Go ランタイムのメモリ上限が無制限相当（`debug.SetMemoryLimit(-1) == math.MaxInt64`）なら既定のソフト上限を適用する（有限値が設定済みならその値を尊重）。設定不備は **終了コード 3**。
-2. **DB 前提検証・起動時回復（`main`）**: `VerifySchema` と `RecoverStartup`（メンバー非破壊同期、作成 24 時間以内の未整理 `FAILED` 復帰）を実行する。スキーマ不一致・切替残存・列挙 SQLSTATE（`28P01`, `28000`, `3D000`, `42501`）は **終了コード 4**、一時障害はプロセス内バックオフ再試行（signal 中断時は **終了コード 0**）。
+2. **DB の起動時復旧（`main`）**　切替期間中は旧版固有の残存状態を先に確認する。`RecoverStartup` でメンバーを非破壊同期し、作成 24 時間以内の未整理 `FAILED` 出欠通知を復帰させる。切替残存・DB の認証、接続先、権限の前提不備は **終了コード 4**、一時障害はプロセス内でバックオフして再試行する（signal 中断時は **終了コード 0**）。
 3. **Discord 事前確認・初回コマンド同期（`main`）**: `Preflight`（`GetGatewayBot` + `GetCurrentApplication`）で token と `SessionStartLimit` を確認し、残数が閾値以下ならリセットまでプロセス内待機する。続けて Gateway 接続前に 4 コマンドの初回同期を試行する。事前確認の 401 またはコマンド同期の 401・403・404 は **終了コード 5**。コマンド同期が一時障害なら `CommandSyncPending` として次フェーズへ進みバックグラウンドで再試行する。
 4. **ランタイム起動（`bot.Run`）**: `phaseStarting` のまま `renderer` と `engine` を Gateway より先に開始し（期限超過の締切判定・配送を Gateway 状態から独立させる）、専用 goroutine で `OpenGateway` を 1 回呼ぶ（`IntentGuilds` のみ、SDK 内蔵再接続、`IdentifyRateLimiter`、`WithCloseHandler`）。初回 `ProcessDue` と `EnsureWeeklyAsk` が完了した時点で業務受付中（`phaseReady`）へ遷移する（コマンド同期の一時障害や outbox バックオフ消化は待たない）。
 
@@ -169,7 +168,7 @@ attendance ──► (stdlib ONLY)
 | `1` | 想定外の内部終了（signal 未受信で `Run` が `nil` を返した場合を含む） |
 | `2` | Go ランタイム panic |
 | `3` | 設定不備（必須 3 環境変数・TOML） |
-| `4` | DB 前提不一致（スキーマ不一致・暫定切替残存・SQLSTATE `28P01`/`28000`/`3D000`/`42501`） |
+| `4` | DB 前提不一致（接続設定不備・暫定切替残存・SQLSTATE `28P01`/`28000`/`3D000`/`42501`） |
 | `5` | Discord 前提不一致（事前確認 401 / コマンド同期 401・403・404 / Gateway 再接続不可 close code 4004・4010〜4014） |
 
 - Gateway 稼働中に初回 `Open` 戻り値・`WithCloseHandler` の再接続不可 close code（`discord.ErrGatewayAlreadyConnected` は競合ノイズのため除外）、またはバックグラウンドコマンド同期の 401・403・404 を検知した場合は、ドレイン経路を通って終了コード 5 で終わる。
@@ -248,7 +247,7 @@ attendance ──► (stdlib ONLY)
 | テスト層 | 前提条件 | 検証責務 |
 |---|---|---|
 | **ユニットテスト** | DB・Discord・`private/` 不要（`go test -vet=all ./...` で常時実行） | `attendance` の純粋判定と境界時刻、`config` の秘匿と `Tuning.Validate`、`ui` の文面・`custom_id` 解析、`discord` の `AllowedMentions` JSON・単発送信・SDK ログ秘匿・limiter・close code 分類、`postgres` の SQL 静的検査・エラー分類、`bot` の `testing/synctest` による ack 先行・1 単位優先・`pendingConfirmation`・追い越し禁止・空転防止・ドレイン |
-| **実 PostgreSQL 統合テスト** | 一時 PostgreSQL（`momo-db` 公開 DDL スナップショット、`private/` 不要） | スキーマ検証、`sessions.cancel_reason` および `discord_notifications.cancel_reason`（`session_closed` / `session_cancelled` / `reminder_expired`）の CHECK 適合、UTC 以外のセッション TimeZone での日付往復、全原子性境界、`family = 'result'` 非汚染、疑似 2 プロセス競合 |
+| **実 PostgreSQL 統合テスト** | 一時 PostgreSQL（`momo-db` 公開 DDL スナップショット、`private/` 不要） | 既存行の読取り、重複募集の拒否、Session の中止理由と通知の取消理由（`session_closed` / `session_cancelled` / `reminder_expired`）の保存、UTC 以外のセッション TimeZone での日付往復、全原子性境界、`family = 'result'` 非汚染、疑似 2 プロセス競合 |
 | **静的検査・イメージ検査** | CI `Verify`（[development.md](./development.md)・[operations.md](./operations.md)） | `go mod tidy`・`go fix`・`golangci-lint`（依存境界・`Prepare*` 禁止を含む）・最終 image の Trivy 検査 |
 
 ---
