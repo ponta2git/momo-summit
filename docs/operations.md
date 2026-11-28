@@ -6,7 +6,7 @@ Fly.io と Neon を操作する手順をまとめる。構成と、その理由�
 
 - 本番の操作は、その操作を明示して依頼されたときだけ行う。ここに手順が載っていることは実行の許可ではない。
 - 対象の app 名はリポジトリに書いていない。shell 変数 `FLY_APP` に設定し、すべての `fly` コマンドに `-a "${FLY_APP:?}"` を付ける。未設定なら実行前に止まる。別の app の名前が入っていても止まらないので、操作の前に `private/` の記録と照合する。
-- **金 17:30〜土 01:00 JST は deploy、再起動、migration、secret の変更をしない。** 金曜の回答締切（21:30）の前から順延の期限（24:00）の後までにあたり、この間に Bot が止まると募集の進行に直接響く。secret の漏洩が疑われるときだけ、この時間帯でも rotation を優先し、後で記録を残す。
+- **金 17:30〜土 01:00 JST は deploy、再起動、migration、secret の変更をしない。** 金曜の回答締切（21:30）の前から開催時間帯（22:00〜23:30 開始）の後までにあたり、この間に Bot が止まると募集の進行に直接響く。secret の漏洩が疑われるときだけ、この時間帯でも rotation を優先し、後で記録を残す。
 - 実際の app 名、ID、接続先、secret の値、作業の記録は `private/` に置き、この文書や commit には書かない。Fly から secret の値は読み出せないので、戻す必要が生じたときに使えるのは `private/` に保管した値だけである。
 
 ## ブランチとリリース候補
@@ -96,7 +96,7 @@ fly deploy --image <戻す先の image> --ha=false -a "${FLY_APP:?}"
 fly secrets set DISCORD_TOKEN=- -a "${FLY_APP:?}" < private/secrets/discord-token
 ```
 
-- `fly secrets set` は Machine をすぐに再起動する。変更の後は deploy と同じ確認をする。
+- `fly secrets set` は Machine をすぐに再起動する。変更の後は deploy と同じ確認をする。固定メンバーの入れ替えは、進行中の募集がないときに行う（進行中に変更すると回答者数やメンション対象が食い違う）。
 - `--stage` を付けると、その場での再起動を省いて保存だけを行う。保存した値は、その後に起動した Machine へ渡る。`fly deploy` と `fly secrets deploy` のほか、それより前に起きた再起動でも反映される。
 - 設定に key を足すような、古い版が読めない変更では、stage から deploy までの間に再起動が起きると Bot は起動に失敗する。stage と deploy を続けて行い、deploy を取りやめるときは、残しておいた変更前の本文を入れ直す。
 - 標準入力で渡せるのは 1 回に 1 つで、前後の空白と改行は取り除かれる。
@@ -133,7 +133,7 @@ Neon の instant restore（PITR）で、branch を過去の時点へ戻す。操
 本番を旧 `summit`（Node.js 版）から Go 版へ切り替えるまでの注意。切替が済んだらこの節を削除する。
 
 - 旧 `summit` の image へ戻せるようにしておく間は、旧 `summit` が読む secret を消さない。設定の本文は別の名前（`SUMMIT_CONFIG_YAML`）なので、Go 版の `SUMMIT_CONFIG_TOML` と並べて置ける。
-- 旧 `summit` の image へ戻すときは、旧 `summit` のリポジトリの `fly.toml` を使う。起動 command と環境変数がそこにある。
-- 切替と旧 image への切り戻しは、進行中 4 状態（`ASKING` / `POSTPONE_VOTING` / `DECIDED` / `CANCELLED`）の Session と、`PENDING` / `IN_FLIGHT` / 未整理（`purged_at IS NULL`）の `FAILED` 出欠通知が 0 件のときに行う。あわせて、メッセージ ID が未設定のまま残った旧 `POSTPONED` 行がないことも確認する（[contracts.md](./contracts.md#スキーマ前提と-id-互換性)）。
+- 旧 `summit` の image へ戻すときは、旧 `summit` のリポジトリの `fly.toml` を使う。起動 command と環境変数がそこにある。Go 版は起動時に Discord のスラッシュコマンド定義を上書き（`/cancel` を追加）するため、旧 `summit` へ切り戻した場合は旧 `summit` 側の手動コマンド同期手順を実行してコマンド定義を元に戻す。
+- 切替は**旧 Bot を停止したうえで**、進行中 4 状態（`ASKING` / `POSTPONE_VOTING` / `DECIDED` / `CANCELLED`）の Session と、`PENDING` / `IN_FLIGHT` / 未整理（`purged_at IS NULL`）の `FAILED` 出欠通知が 0 件であることを確認してから Go 版を起動する（旧 image へ切り戻す場合も同様に Go 版を停止して 0 件を確認してから旧 Bot を起動する。[contracts.md](./contracts.md#スキーマ前提と-id-互換性)）。
 - 旧 `summit` は、設定があれば `momo-result` からの通知を private network で受けている。切替の前に利用の有無を確認し、続けるなら Go 版に受付を実装して、送る側の接続先と token を揃えてから切り替える。受付のない間に送られた通知は失われる。
-- 別の app として動かす場合は、旧 app の Bot が止まったことを確認してから Go 版を起動する。
+- 別の app として動かす場合も、旧 app の Bot が止まった後に上記の 0 件確認を行ってから Go 版を起動する。

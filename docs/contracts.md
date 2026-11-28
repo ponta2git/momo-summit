@@ -8,15 +8,15 @@
 
 - **ISO 週キー**: `YYYY-Www` 形式で、ISO 週年と ISO 週番号の組み合わせから求める。暦年と ISO 週番号を混ぜない。
 - **順延時の週キー引き継ぎ**: 金曜から土曜への順延では、年跨ぎであっても親（金曜）の週キーを引き継ぎ、土曜側で再計算しない。
-- **実在日付の検証**: 候補日の ISO 日付文字列（`YYYY-MM-DD`）は実在する日付だけを許可し、翌月への繰上がり解釈を許さない。`24:00` の扱いは [requirements.md](./requirements.md#順延確認) に従う。
-- **単一スナップショット**: `/ask` の作成、開催確定とリマインド省略の判定、`/cancel_week` の週照合、および DB ロック後の判定から書込みまでのように一貫した時点が必要な処理では、開始時に取得した同一の現在時刻を使う。読取りと書込みの間で時刻が変わって境界判定が食い違うのを防ぐためである（ボタン回答の入口検証と DB ロック後の締切判定のように、ロック取得をまたぐ再検証では最新時刻で締切を再判定する）。
+- **実在日付の検証**: 候補日の ISO 日付文字列（`YYYY-MM-DD`）は実在する日付だけを許可し、翌月への繰上がり解釈を許さない。
+- **単一スナップショット**: `/ask` の作成、締切判定とリマインド省略の判定、`/cancel` の期限確認、`/cancel_week` の週照合、および DB 書込を伴う判定では、処理開始時に取得した同一の現在時刻を使う。読取りと書込みの間で時刻が変わって境界判定が食い違うのを防ぐためである。
 
 ## Discord
 
 ### 権限と接続
 
 - OAuth2 scopes: `bot`、`applications.commands`
-- 最小 Bot Permissions: `View Channel`、`Send Messages`、`Embed Links`、`Read Message History`（起動時に保存済みメッセージ ID を指定してメッセージの存在を確認するため `Read Message History` が必要である）
+- 最小 Bot Permissions: `View Channel`、`Send Messages`、`Embed Links`
 - Gateway Intents: `Guilds`
 
 ### Interaction の受付と検証順
@@ -26,39 +26,36 @@ Discord の応答期限（3 秒）に間に合わせつつ、起動時の DB 復
 | 入力種別 | 処理順序 |
 |---|---|
 | ボタン（Component） | `deferUpdate` で応答を確保 → 未 ready なら ephemeral で再試行を案内して終了 → 入口検証 → DB 状態検証 → 業務処理 → commit 後の再描画 |
-| スラッシュコマンド | 未 ready なら即時 ephemeral で再試行を案内して終了 → 受理時は `deferReply` または `reply` → 入口検証 → 業務処理 → 応答更新 |
+| スラッシュコマンド | 未 ready なら即時 ephemeral で再試行を案内して終了 → 受理時は `deferReply` または `reply` → 入口検証 → DB 状態検証 → 業務処理 → 応答更新 |
 
 - 応答（ack）に失敗した場合は業務処理を開始しない。
-- 入口検証は軽い順に `設定されたサーバー → 設定されたチャンネル → 固定メンバー → 入力・custom_id の構文 → DB 上の Session・状態・締切` とし、入口検証を通る前に DB を読まない・書き換えない。操作者は常に Discord が認証したユーザー ID を使う。
+- **入口検証**は軽い順に `設定されたサーバー → 設定されたチャンネル → 固定メンバー → 入力・custom_id の構文` とし、入口検証を通る前に DB を読まない・書き換えない。操作者は常に Discord が認証したユーザー ID を使う。
+- 入口検証を通過した後に **DB 状態検証**（対象 Session・状態・期限、回答ボタンの場合は保存済み `ask_message_id` との一致）を行う。応答喪失による重複投稿などで押下元のメッセージ ID が保存済みの `ask_message_id` と異なる場合は古いボタンとして拒否し、正規の 1 通に収束させる。
 - 対象外のサーバー・チャンネル・メンバー、不正な形式、古いボタン、未知のコマンド、期限切れは副作用なしの通常の拒否として ephemeral で返し、プロセスエラーにしない。
 
 ### 表示更新とメンション制御
 
-- 時刻ボタンの回答と `明日も募集OK` は公開メッセージの更新だけで示し、成功の ephemeral メッセージを重ねない。確認ダイアログを挟む操作は [requirements.md](./requirements.md) に従う。
+- 時刻ボタンの回答は公開メッセージの更新だけで示し、成功の ephemeral メッセージを重ねない。確認ダイアログを挟む操作は [requirements.md](./requirements.md) に従う。
 - 自動パースによるメンション（`@everyone`・ロール・任意ユーザー）は常に無効とし、仕様でメンションする投稿だけ固定 4 名の範囲内で対象ユーザーを許可リストに指定する。メンバー表示名に `@everyone`・ロール・設定外ユーザーのメンション記法が含まれていても発火させず、編集時にも同じ制約を適用する。開発環境でメンションの誤爆を避けるには、設定ファイルに実メンバーの ID を使わない前提とする。
-- DB commit 後にスケジューラの起床要求を先に行い、続いて公開メッセージの編集を行う。配送の完了と公開メッセージ編集の完了の前後関係は保証しない。公開メッセージが削除されていた場合（`UnknownMessage`）は再投稿して保存済みメッセージ ID を置換し、同一メッセージの編集は直列化して古い描画の後着を防ぐ。
-- `/status` は Discord の 2,000 文字上限に収まるよう、長くなる場合は診断行を行単位で省略して件数を示し、現在週・次回予定・警告合計は残す。
+- DB commit 後にスケジューラの起床要求を先に行い、続いて公開メッセージの編集を行う。配送の完了と公開メッセージ編集の完了の前後関係は保証しない。通常編集の失敗（メッセージ削除を含む）はログに記録し、確定済みの DB 状態は戻さない。起動時の既存メッセージ存在確認や自動再投稿は行わない。
 
 ### `custom_id` の形式
 
-ボタンの `custom_id` は次の形式とする。`<sessionId>` は `sessions.legacy_id`（UUID 形式の文字列）と完全一致で照合し、`<nonce>` は UUID、`<weekKey>` は `YYYY-Www` 形式とする。
+ボタンの `custom_id` は次の 4 形式とする。`<sessionId>` は `sessions.legacy_id`（UUID 形式の文字列）と完全一致で照合し、`<nonce>` は UUID、`<weekKey>` は `YYYY-Www` 形式とする。
 
 | 操作 | 形式 |
 |---|---|
 | 出欠回答 | `ask:<sessionId>:<t2200\|t2230\|t2300\|t2330\|absent>` |
 | 欠席の確認 | `ask_absent:<sessionId>:<confirm\|abort>` |
-| 順延投票 | `postpone:<sessionId>:<ok\|ng>` |
-| 順延不可の確認 | `postpone_ng:<sessionId>:<confirm\|abort>` |
 | 進行中募集のキャンセル確認 | `cancel:<sessionId>:<confirm\|abort>` |
 | 週次停止の確認 | `cancel_week:<weekKey>:<nonce>:<confirm\|abort>` |
 
-- `/cancel` の確認ボタンには作成時の対象 `<sessionId>` を埋め込み、確定時に対象が進行中 4 状態でなければ副作用なしで拒否する。
+- `/cancel` の確認ボタンには作成時の対象 `<sessionId>` を埋め込み、確定時に対象が進行中 2 状態かつ期限未満（`ASKING` なら `now < deadline_at`、`DECIDED` なら `now < reminder_at`）でなければ副作用なしで拒否する。
 - `/cancel_week` の確認ボタンには作成時の `<weekKey>` を埋め込み、確定時の現在週と照合する。
 
 ### スラッシュコマンド同期
 
-- サーバー単位の一括上書き（bulk overwrite）で定義を同期する。定義変更時に運用 PC から手動で実行し、Bot の起動処理・Fly の deploy・GitHub Actions には組み込まない（実行 image に shell がないため、Fly 内からも実行しない）。具体的な実行手順は同期機能を実装するときに [operations.md](./operations.md) へ追加する。
-- 事前に GET で差分を比較し、一致していれば書き込まない。差分があれば一度だけ PUT し、その後の GET で定義全体の一致を確認できたときだけ同期成功とする。PUT 後に通信断・タイムアウト・再取得不一致で結果が不明になった場合は自動リトライせず、再度 GET で現状を確認してから判断する。
+コマンドは 4 つ固定（`/ask`・`/cancel`・`/cancel_week`・`/status`）であるため、Bot 起動時にサーバー単位の一括上書き（bulk overwrite）で 1 回同期する。専用の同期 CLI や事前比較・再取得検証器は持たない。
 
 ## 共有 DB と通知配送
 
@@ -66,64 +63,55 @@ schema と migration は `momo-db` が所有し、`momo-result` と同じ Postgr
 
 ### スキーマ前提と ID 互換性
 
-主な関連テーブルは `members`、`sessions`、`weekly_ask_schedules`、`responses`、`held_events`、`held_event_participants`、および通知テーブル群（`discord_notifications`、`discord_notification_attendance`、`discord_notification_results`、`discord_notification_settings`、`discord_notification_targets`、`discord_notification_parts`）である。
+Go 版が読み書きするテーブルは `members`、`sessions`、`weekly_ask_schedules`、`responses`、`held_events`、`held_event_participants`、`discord_notifications` の 7 つである（履歴整理時の旧子行削除のみ `discord_notification_parts` も対象にする）。
 
-- **前提とする schema**: `momo-db` の migration `0103`〜`0106` まで適用済みの canonical UUID schema を前提とする。起動時に前提に合わない schema や移行途中の状態を検出した場合は、設定不備と同様に Discord へ接続せず 0 以外で終了する。
-- **内部 UUID と `legacy_id`**: canonical schema の主キーは `uuid`、外部参照用エイリアスは `legacy_id`（text）である。新規作成する `sessions`・`responses`・`held_events`・`members` は生成した UUID の文字列表記を `legacy_id` にも保存し、過去の `legacy_id` は変更しない。`discord_notification_attendance.session_id` は `sessions.legacy_id` を参照する。
-- **メンバー同期**: `members` は `momo-result` と共有する。`display_name` の上限は 32 文字（`varchar(32)`）であり、起動時の設定検証に含める。起動時に設定の固定 4 名の ID と表示名を整合し、設定から消えた既存行の削除や過去 ID の再利用はしない。
+- **前提とする schema**: `momo-db` の migration `0103`〜`0106` まで適用済みの canonical UUID schema を前提とする。起動時に上記 7 テーブルの構成が前提に合わない場合は、設定不備と同様に Discord へ接続せず 0 以外で終了する（`momo-result` 専用テーブルの検査までは行わない）。
+- **内部 UUID と `legacy_id`**: canonical schema の主キーは `uuid`、外部参照用エイリアスは `legacy_id`（text）である。新規作成する `sessions`・`responses`・`held_events`・`members` は生成した UUID の文字列表記を `legacy_id` にも保存し、過去の `legacy_id` は変更しない。
+- **メンバー同期**: `members` は `momo-result` と共有する。`display_name` の上限は 32 文字（`varchar(32)`）であり、起動時の設定検証に含める。起動時に設定の固定 4 名の ID と表示名を整合し、設定から消えた既存行の削除や過去 ID の再利用はしない。固定メンバーの入れ替えは進行中の募集がないときに行う（[operations.md](./operations.md#設定と-secret-の変更)）。
 - **旧データ互換**:
   - 旧運用で作られた `SKIPPED` 状態の仮 Session のうち `occupies_date = false` の行だけは日付占有の対象外とし、履歴（`cancel_reason = 'manual_skip'` を含む）を保持する。旧停止履歴から移行した `weekly_ask_schedules.disabled_by` は NULL になり得る。
   - 移行済み旧データの生成元は `legacy` として扱い、曜日から週次自動募集と推測しない。
   - `held_events.session_id` は `ON DELETE SET NULL` とし、Session 整理後も開催履歴・参加者・試合記録を残す。参加者は開催確定時の回答者から記録し、現行設定から再生成しない。
-  - 旧リマインド記録（`reminder_sent_at`）が残っていても、未完了の `DECIDED` Session はリマインド配送・`HeldEvent` 確定・`COMPLETED` 遷移へ回復する。
-- **旧 `summit` からの切替範囲**: 旧 `summit` からの本番切替および旧 image への切り戻しは、進行中 4 状態の Session と、`PENDING` / `IN_FLIGHT` / 未整理（`purged_at IS NULL`）の `FAILED` 出欠通知が 0 件のときに行う。あわせて、メッセージ ID が未設定のまま残った旧 `POSTPONED` 行がないことを確認するか補完対象外とする。進行中の出欠通知をまたがないため、Go 版で新しく作る出欠通知の内部 `payload` 形式は独立して決められる（既存の `dedupe_key` 履歴とは衝突させない）。
+- **旧 `summit` からの切替範囲**: 旧 `summit` からの本番切替は、**旧 Bot を停止したうえで**進行中 4 状態（`ASKING` / `POSTPONE_VOTING` / `DECIDED` / `CANCELLED`）の Session と、`PENDING` / `IN_FLIGHT` / 未整理（`purged_at IS NULL`）の `FAILED` 出欠通知が 0 件であることを確認してから Go 版を起動する（切り戻す場合も同様に Go 版を停止して 0 件を確認し、旧版コマンド同期を行う。[operations.md](./operations.md#旧-summit-からの切替)）。進行中の通知をまたがないため、Go 版で新しく作る出欠通知の内部 `payload` と `dedupe_key` は Go 版の形式で独立して決められる（既存の `dedupe_key` 履歴とは衝突させない）。
 
 ### 一意性と排他制御
 
-プロセス内ロックや事前読込みだけで整合性を担保せず、DB の制約と transaction（`READ COMMITTED`）で守る。
+常時単一プロセス（[infrastructure.md](./infrastructure.md#bot-は常に-1-つだけ動かす)）の前提を活かし、Go 側で出欠の状態変更と通知処理を直列化しつつ、DB の一意制約・条件付き UPDATE・transaction（`READ COMMITTED`）で整合性を守る。誤って 2 プロセスが同時に動いた場合も DB の内容が壊れないよう、`sessions` の状態遷移および `discord_notifications` の配送確定・取消は期待状態を `WHERE` 条件に含めた条件付き UPDATE とする。
 
 - **DB の一意・整合制約**:
-  - `sessions`: 候補日（`occupies_date = true`）、全体で進行中 4 状態（`ASKING` / `POSTPONE_VOTING` / `DECIDED` / `CANCELLED`）最大 1 件、週次自動（`source = 'weekly_auto'` の週キー）、親 Session（`parent_session_id`）、手動操作の `request_id`
+  - `sessions`: 候補日（`occupies_date = true`）、全体で進行中（`ASKING` / `POSTPONE_VOTING` / `DECIDED` / `CANCELLED`）最大 1 件、週次自動（`source = 'weekly_auto'` の週キー）、親 Session（`parent_session_id`）
   - `weekly_ask_schedules`: 週キー主キー、`auto_session_id` と `disabled_at` の排他
-  - `responses`: `(session_id, member_id)` 一意。`source_interaction_id`（Discord snowflake の数値順序）を比較し、遅延した古い操作による上書きを防ぐ
-  - `held_events`: `session_id` 一意（NULL 許容）。リマインド完了または省略判定に伴う `DECIDED → COMPLETED` 遷移と同一 transaction で作成する（`/cancel` による `DECIDED → COMPLETED` 遷移では作成しない）
-  - `discord_notifications`: `dedupe_key` 一意。`discord_notification_attendance` は所有者ごとの `(aggregate_revision, ordinal)` 一意
-- **Transaction 単位の advisory lock**:
-  - 共有 DB 全体で次のキーをアプリ間・機能間の排他契約として使う（`momo-db/docs/discord-notifications.md` と揃える）。Discord I/O は transaction の外で行う。
-
-| ロック | 用途 |
-|---|---|
-| `pg_advisory_xact_lock(19790514, 1)` | OCR・分析通知の受付・設定変更・対象削除取消・配送の共通ゲート（`momo-result` と共有） |
-| `pg_advisory_xact_lock(19790514, 2)` | 出欠通知（`attendance` family）の配送・回復・取消ゲート |
-| `pg_advisory_xact_lock(19790514, 3)` | 募集生成・週次停止・順延の直列化ゲート |
-
+  - `responses`: `(session_id, member_id)` 一意（最新の回答で上書き）
+  - `held_events`: `session_id` 一意（NULL 許容）。リマインド時刻到達時の `DECIDED → COMPLETED` 遷移、またはリマインド省略を伴う開催確定（`ASKING → COMPLETED`）と同一 transaction で作成する（`/cancel` では作成しない）
+  - `discord_notifications`: `dedupe_key` 一意
+- **省略する排他機構**: 単一プロセス内での直列化と DB の一意制約・条件付き UPDATE で整合性が保てるため、出欠系での `pg_advisory_xact_lock`、`responses.source_interaction_id` の snowflake 順序比較、`sessions.revision` 採番、`sessions.request_id` による冪等再利用は行わない（`source_interaction_id`・`request_id` は NULL、`revision` は 0 のまま）。
 - **原子性の境界**:
-  - 状態遷移・回答保存・必須通知の登録は同一 transaction で確定する。順延時の親終了・土曜回作成・初回通知、および `/cancel_week` の週次停止・停止通知もそれぞれ同一 transaction に含める。
-  - `/cancel` の確定では、対象 Session をロックして進行中 4 状態を確認し、`COMPLETED`（`cancel_reason = 'manual_cancelled'`）へ更新する。続いて同一 transaction の末尾で `attendance` ゲート（`key 2`）を取得し、対象 Session の未完了の既存出欠通知（`PENDING` / `IN_FLIGHT` / 未整理 `FAILED`）を `CANCELLED`（`cancel_reason = 'session_cancelled'`）にしたうえで、新しい `aggregate_revision` でキャンセル通知を登録して commit する。出欠配送側は `key 2` 保持中に `sessions` をロックしないため、ロック順序は一貫する。
+  - 状態遷移・回答保存・必須通知（`discord_notifications` への `PENDING` 登録）は同一 transaction で確定する。
+  - 週次自動募集の生成では、`sessions` の作成、`weekly_ask_schedules` への `auto_session_id` 登録（未停止かつ未生成の条件付き upsert）、および募集通知の `PENDING` 登録を同一 transaction で確定する。
+  - `ASKING` が欠席・締切で終了（`POSTPONED` / `DECIDED` / `COMPLETED`）するときは、同一 transaction 内でその Session に残る未送信の募集通知（`family = 'attendance'`、`PENDING` または未整理 `FAILED`）を `CANCELLED`（`cancel_reason = 'session_closed'`、`terminal_at = now`）にする。金曜自動募集から土曜回へ順延するときは、親の `POSTPONED` 化、旧募集通知の取消、土曜回（`ASKING`）の作成、中止通知と土曜回募集通知の `PENDING` 登録を同一 transaction で確定する。
+  - `/cancel` の確定では、対象 Session を `COMPLETED`（`cancel_reason = 'manual_cancelled'`）へ条件付き UPDATE し、同一 transaction 内でその Session に紐づく `PENDING` および未整理 `FAILED` の出欠通知を `CANCELLED`（`cancel_reason = 'session_cancelled'`、`terminal_at = now`）にしたうえで、キャンセル通知を `PENDING` 登録して commit する。
+  - `/cancel_week` では、`weekly_ask_schedules` の停止と停止通知の `PENDING` 登録を同一 transaction で確定する。Discord I/O はすべて transaction の外で行う。
 
-### 出欠通知の配送とスケジュール回復
+### 出欠通知の軽量 outbox と単一タイマ駆動
 
-必須の新規投稿（募集・順延確認・中止・開催確定・リマインド・キャンセル通知・週次停止通知）は `discord_notifications`（`family = 'attendance'`, `kind = 'send_message'`）へ登録して配送する。
+開催確定・中止・募集・リマインド・キャンセル・週次停止の必須投稿は、すべて `discord_notifications`（`family = 'attendance'`, `kind = 'send_message'`）へ登録し、単一ワーカーで順に配送する。**配送抽出・タイマ計算・起動時回復・履歴整理のすべての SQL に `family = 'attendance'` を明示し、他の family（`result` 等）の行を読み書きしない。**
 
-- **所有者（owner）と順序**: 新規登録時の所有者は Session（`session_id`）または週次予定（`week_key`）のどちらか一方のみとする（旧 Session 削除後の履歴では両方 NULL になり得るが、配送対象外とする）。同一所有者の通知は `aggregate_revision` / `ordinal` 順に配送し、先行が `PENDING` / `IN_FLIGHT` / `FAILED` の間は後続を追い越さない。先行が `FAILED` になったら、同じ所有者の `PENDING` / `IN_FLIGHT` の後続を `CANCELLED` にする（既に `DELIVERED` の後続は変えない）。
-- **配送保証**: Discord と PostgreSQL の原子的 commit はできないため、送達結果が不明な場合は重複を許容して上限まで再試行する（欠落回避を優先するが、試行上限に達した場合は未送信のまま `FAILED` になり得る）。通知 ID と part 番号から安定した Discord `nonce` を生成して短期の重複抑止に使うが、exactly-once は保証しない。
-- **所有権の保護と確定**: 配送中は `claim_token` と期限（`claim_expires_at`）で所有権を管理し、送信直前に有効な所有権と未取消を確認してから送信する。送信後は有効な所有権による確定だけを許し、期限切れの旧所有者の確定は拒否する。送信開始後に親が `CANCELLED` になった場合も、有効な所有権があれば開始済み part の送達結果とメッセージ ID を記録し、親は `CANCELLED` のまま保つ。初回の公開メッセージ ID は NULL 条件の CAS で保存する。試行上限は DB 既定の 10 回を基準とする。
-- **リマインド完了**: リマインドは対象 Session が `DECIDED` のままのときだけ送信・完了処理を行い、Discord 送信（または省略判定）後に同一 transaction で `DECIDED → COMPLETED` の CAS と `held_events` / `held_event_participants` を確定する。すでに `/cancel` で `COMPLETED` になっていれば送信・`HeldEvent` 作成を行わない。
-- **障害回復と定期再計算**:
-  - 通常は DB から次の処理時刻を求めて one-shot タイマを張り、短い周期の polling は行わない（[infrastructure.md](./infrastructure.md#db)）。タイマ見落としや期限切れ claim の回収に備え、低頻度の定期再計算（旧 `summit` では 30 分ごと）を fallback として持つ。
-  - 期限切れ claim は試行数に応じて `PENDING` または `FAILED` へ回収する。親が既に `CANCELLED` の場合は、親の状態を変えず `CANCELLED` のまま claim を解放する。
-  - 起動時のみ、未整理の出欠 `FAILED`（Session・週次予定の両方）と、同じ所有者に未整理の先行 `FAILED` がある未整理・未 claim の後続 `CANCELLED`（`cancel_reason` が `predecessor_failed` または NULL）を同一 transaction で `PENDING` に戻す。`session_cancelled` などそれ以外の理由で取り消された通知や OCR・分析通知は戻さない。
-  - 対象メッセージ ID が NULL のまま残った `ASKING` / `POSTPONE_VOTING` / `POSTPONED` の Session は、起動・再接続時に Session をロックして現在状態を再確認したうえで不足通知を補う。
-- **保持と整理（retention）**:
-  - 終端時刻から `DELIVERED` は 7 日以上、`FAILED` / `CANCELLED` は 30 日以上（`terminal_at <= cutoff`）経過した通知の本文・parts・targets・`delivery_context`・エラー詳細を整理する。実行契機は禁止時間帯（金 17:30〜土 01:00 JST）を避けたオフピーク（旧 `summit` では毎日 04:00 JST）とする。
-  - 親の ID、`dedupe_key`、`kind`、version、`payload_hash`、終端状態は恒久保持し、整理後の再送は禁止する。`PENDING`、`IN_FLIGHT`、および claim または `IN_FLIGHT` の part が残る通知は整理しない。
-
-### OCR・分析完了通知を実装する場合
-
-`momo-result` からの通知受付を Go 版で実装する場合は、`momo-db/docs/discord-notifications.md` の共有契約（通知 ID `result:<kind>:<sourceJobId>`、OCR v2 / 分析 v1、JSONB 8 MiB の共有上限と正規化ハッシュ `jsonb-numeric-sha256-v1`、共通ゲート `(19790514, 1)` による受付・設定変更・取消、初回描画での `part_count`・`renderer_version`・`delivery_context` 固定、未開始部分の取消、適格な `FAILED` の同一 ID 有限再試行、専用運用 HTTP）と、[infrastructure.md](./infrastructure.md#他の-app-から受信する場合)（6PN 限定、256 MB 制約）に従う。
-
-この共有契約の枠内で、Go 版の実装時に確定する項目は次のとおりであり、必要に応じて `infrastructure.md`・`operations.md` を更新する。
-
-- **認証と有効化設定**: 受付用の Bearer token、運用操作用の別 token、Web origin の 3 項目を環境変数へ追加する（部分指定や token 兼用を拒否し、3 項目が揃ったときだけ受信を有効化する）。
-- **新規受付と配送の上限値**: 256 MB メモリに収めるため、新規受付の HTTP 本文容量・JSONB 正規化容量・試合数・シーズン数・名称/表示名/メモの文字数・描画後投稿数・同時受付と同時配送の上限を計測して定める。既受理データの互換条件（共有上限 8 MiB や旧大容量通知の単独配送）とは分けて扱う。旧 `summit` の新規基準は HTTP 本文 512 KiB、分析 JSONB 256 KiB / OCR 16 KiB、50 試合・16 シーズン・128 投稿、分析の名称 256 / 表示名 32 / メモ 150 コードポイント（OCR の作品名は共有契約の 201 コードポイント）、通常の同時配送 2 件・合計 512 KiB（超過済みの既受理通知は単独配送）。
-- **運用操作の手段**: 共有契約の専用運用 HTTP に対応する操作手順（状態確認、種別ごとの ON/OFF、`FAILED` 通知の再試行）と実行ツールを定める。
+- **簡略化した outbox 契約**:
+  - `momo-db` の既存 CHECK 制約に合わせ、`status` は `PENDING` → `DELIVERED` / `FAILED`（取消時は `CANCELLED`）のみを使う。単一プロセス・単一ワーカーのため `IN_FLIGHT`、`claim_token`、`claim_expires_at`、heartbeat は使わない（常に NULL）。
+  - 出欠通知はすべて単発投稿のため `discord_notification_parts` と `discord_notification_attendance` への新規書込みは行わず、`part_count = 0`・`renderer_version = NULL` のままとする。
+  - 新規登録時は、`id`（既定値なしの text 主キー。同一 transaction で複数登録しても登録順が保たれる単調増加の識別子。例: 時刻＋連番または UUIDv7）、`dedupe_key`（Session 単位は `<sessionId>:<通知種別>`、週次停止は `<weekKey>:weekly_ask_disabled`）、送信に必要な最小 JSON の `payload`、Go 標準 SHA-256（64 桁小文字 16 進）の `payload_hash` を保存する。
+  - 終端状態（`DELIVERED` / `FAILED` / `CANCELLED`）へ更新するときは必ず `terminal_at = now` を同時に設定する（`DELIVERED` 時は `delivered_at = now` も設定）。
+  - ワーカーは `family = 'attendance' AND status = 'PENDING'` の**先頭 1 件**（`created_at` 昇順、`id` 昇順）だけを対象とし、`next_attempt_at <= now` なら送信する。一時失敗時は指数バックオフで `next_attempt_at` を進め、その行を追い越さずに待機することで、金曜中止通知と土曜募集通知などの送信順序を守る。試行上限（DB 既定の 10 回）を超えたら `FAILED`（`terminal_at = now`）にして次へ進む。
+  - 送信成功時は `WHERE id = $1 AND status = 'PENDING'` の条件付き UPDATE で `DELIVERED` にする。募集メッセージの初回投稿であれば、`sessions.ask_message_id`（`WHERE ask_message_id IS NULL`）の保存と `DELIVERED` 更新を**同一 transaction** で確定する。
+  - Discord と PostgreSQL の原子的 commit はできないため、送達結果が不明な場合は重複を許容して再試行する（通知 ID 由来の安定 `nonce` を補助に使えるが、exactly-once は保証しない）。
+- **単一ループと 1 本のタイマ**:
+  - 定期的なポーリングや外部 cron ライブラリは使わず、単一のイベントループと 1 本の `time.Timer` で駆動する。
+  - 起動時、タイマ到達時、および Discord 操作の DB commit 後（起床通知）にループを 1 回回し、次の順で処理する。
+    1. 期日に達した進行中 Session の処理（`ASKING` の締切判定、`DECIDED` のリマインド時刻到達時の `DECIDED → COMPLETED` + `HeldEvent` 作成 + 開始時刻未満ならリマインド通知の `PENDING` 登録）
+    2. 金曜 08:00 以上 21:30 未満かつ当週の自動募集が未作成・未停止で進行中 Session がなければ、週次自動募集を作成（1 で古い進行中募集が終了した直後にも同じサイクルで取りこぼしなく作成する）
+    3. `family = 'attendance' AND status = 'PENDING'` の先頭 1 件が `next_attempt_at <= now` の間、順に送信
+    4. 次の起床時刻 = `min(family = 'attendance' の先頭 PENDING の next_attempt_at, 進行中 Session の締切またはリマインド時刻, 次回の金曜 08:00 JST)` を計算し、タイマを再設定して待機（待機中は DB へ接続しない）
+  - DB の一時障害時はループ内の指数バックオフで再試行し、30 分ごとの定期監視（supervisor）は持たない。
+- **起動時の回復と履歴整理**:
+  - 起動時のみ、`family = 'attendance' AND status = 'FAILED' AND purged_at IS NULL` の行を同じ行のまま `status = 'PENDING'`、`attempt_count = 0`、`retry_cycle = retry_cycle + 1`、`last_error = NULL`、`terminal_at = NULL`、`next_attempt_at = now` へ更新して再試行する。`CANCELLED` は戻さない。
+  - 独立した日次整理 cron は持たない。必要であれば週 1 回の金曜自動募集処理のついでに、`family = 'attendance' AND status IN ('DELIVERED','FAILED','CANCELLED') AND purged_at IS NULL AND claim_token IS NULL AND terminal_at <= cutoff`（終端から 30 日以上経過、かつ `IN_FLIGHT` の part が残っていない行）を対象に、同一 transaction で旧履歴の `discord_notification_parts` 行を削除し、親の `payload = NULL`、`delivery_context = NULL`、`last_error = NULL`、`purged_at = now` を更新する。親の ID・`dedupe_key`・`payload_hash`・終端状態は保持し、`PENDING` は整理しない。
