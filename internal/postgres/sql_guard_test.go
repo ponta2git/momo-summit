@@ -69,9 +69,13 @@ func TestSQLGuardInvariants(t *testing.T) {
 			checkedSQL++
 			pos := fset.Position(lit.Pos())
 
-			if strings.Contains(strings.ToLower(val), "discord_notifications") &&
-				!strings.Contains(strings.ToLower(val), "'attendance'") {
-				t.Errorf("%s:%d: SQL touching discord_notifications must explicitly include 'attendance'", pos.Filename, pos.Line)
+			if strings.Contains(strings.ToLower(val), "discord_notifications") {
+				if name != "outbox.go" && name != "cutover.go" {
+					t.Errorf("%s:%d: SQL touching discord_notifications must live in outbox.go or cutover.go", pos.Filename, pos.Line)
+				}
+				if !strings.Contains(strings.ToLower(val), "'attendance'") {
+					t.Errorf("%s:%d: SQL touching discord_notifications must explicitly include 'attendance'", pos.Filename, pos.Line)
+				}
 			}
 
 			for _, match := range reLeadingSet.FindAllStringSubmatch(val, -1) {
@@ -107,7 +111,7 @@ func TestClassifyErrorSanitization(t *testing.T) {
 
 	fatalCodes := []string{"28P01", "28000", "3D000", "42501"}
 	for _, code := range fatalCodes {
-		err := classifyError("verify_schema", &pgconn.PgError{
+		err := classifyError("check_cutover", &pgconn.PgError{
 			Code:   code,
 			Detail: "SENSITIVE_DETAIL_SHOULD_NOT_LEAK",
 		})
@@ -128,5 +132,15 @@ func TestClassifyErrorSanitization(t *testing.T) {
 	}
 	if strings.Contains(transientErr.Error(), "SENSITIVE_DETAIL_SHOULD_NOT_LEAK") {
 		t.Errorf("transient error leaked detail: %s", transientErr.Error())
+	}
+
+	for _, existing := range []*Error{
+		{Op: "recover_startup", Kind: ErrorKindInternal},
+		{Op: "check_cutover", Kind: ErrorKindPrecondition, SQLState: "42501"},
+	} {
+		got, ok := errors.AsType[*Error](classifyError("outer", existing))
+		if !ok || *got != *existing {
+			t.Errorf("classifyError altered existing *Error: got %+v, want %+v", got, existing)
+		}
 	}
 }

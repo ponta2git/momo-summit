@@ -33,13 +33,14 @@ const (
 	StatusSkipped   Status = "SKIPPED"
 )
 
-// Source identifies how a session was created.
+// Source identifies how a session was created. Values match the momo-db
+// sessions_source_check constraint.
 type Source string
 
 const (
 	SourceManual     Source = "manual"
 	SourceWeeklyAuto Source = "weekly_auto"
-	SourcePostpone   Source = "postpone"
+	SourcePostponed  Source = "postponed"
 	SourceLegacy     Source = "legacy"
 )
 

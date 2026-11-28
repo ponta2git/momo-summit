@@ -9,7 +9,7 @@
 | 目的 | 手元で直す | CI での検査 |
 |---|---|---|
 | アプリの依存の整理 | `go mod tidy` | `go mod tidy -diff` |
-| テストと vet | — | `go test -vet=all ./...` |
+| テストと vet（統合テストを含む） | — | `go test -vet=all ./...`（PostgreSQL 18 と `momo-db` を用意して 2 つの環境変数を渡す。[統合テスト](#統合テスト)） |
 | 新しい言語機能と標準 library への書き換え | `go fix ./...` | `go fix -diff ./...` |
 | 道具の依存の整理 | `go mod tidy -C tools` | `go mod tidy -C tools -diff` |
 | 整形 | `go tool -modfile=tools/go.mod golangci-lint fmt` | 次の行の `run` が整形の差分も指摘する |
@@ -23,6 +23,28 @@ commit の前に整形と `go fix ./...` を適用し、CI と同じ検査を通
 
 ```sh
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$(go tool -n -modfile=tools/go.mod golangci-lint)" run
+```
+
+## 統合テスト
+
+共有 DB に対する SQL は、`momo-db` の migration をすべて適用した実 PostgreSQL 18 で確かめる。schema の正本は `momo-db` にあり、このリポジトリには DDL を複製しない。CI の `Verify` は `momo-db` を commit 固定で checkout し（[verify.yml](../.github/workflows/verify.yml) の `ref`）、PostgreSQL 18 の service container を起動して統合テストを実行する。Bot が新しい migration を前提にするときは、その migration を含む `momo-db` の commit へ `ref` を上げる。
+
+統合テストは次の 2 つの環境変数を渡したときだけ動く。`MOMO_SUMMIT_TEST_DATABASE_URL` が未設定なら skip するので、通常の `go test` に DB は要らない。
+
+| 環境変数 | 内容 |
+|---|---|
+| `MOMO_SUMMIT_TEST_DATABASE_URL` | database を作成・削除できる role の接続文字列 |
+| `MOMO_DB_DIR` | `momo-db` の checkout の絶対パス（`go test` は package ごとに作業 directory を変えるため相対パスは使えない）。`drizzle/meta/_journal.json` の順に `drizzle/*.sql` を適用する |
+
+最初に、`momo-db` の migration を適用した雛形の database を作る。migration が入れる seed の行（固定メンバーなど）は、Bot が使う 7 テーブルを空にして消す。雛形の名前は migration の内容から決まり、内容が同じ間は次の実行でも使い回す（雛形は削除しないので、使い終えたら PostgreSQL ごと止める）。各テストは雛形を複製した database を使い、終了時に削除する。複製した database の既定 TimeZone は UTC でも JST でもない値にしてあり、SQL がセッションの TimeZone に依存すると失敗する。用意する処理は [internal/postgres/pgtest](../internal/postgres/pgtest/pgtest.go) にあり、このパッケージは `_test.go` からだけ import する。本番コードから import すると `testing` ごとバイナリに入るため、`depguard` が止める。
+
+手元では次のように実行する。CI と同じ結果にするには、`momo-db` を CI の `ref` と同じ commit にしておく。
+
+```sh
+docker run -d --rm --name momo-summit-test-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:18
+MOMO_SUMMIT_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:55432/postgres?sslmode=disable' \
+MOMO_DB_DIR="$PWD/../momo-db" go test -vet=all ./...
+docker stop momo-summit-test-pg
 ```
 
 ## 道具の版

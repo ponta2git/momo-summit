@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -71,41 +72,29 @@ func run() int {
 		logger.ErrorContext(signalCtx, "database open failed", slog.Any("error", err))
 		return exitDatabase
 	}
-	storeClosed := false
-	closeStore := func() {
-		if storeClosed {
-			return
-		}
-		storeClosed = true
-		closeDone := make(chan error, 1)
-		go func() {
-			closeDone <- store.Close()
-		}()
-		timer := time.NewTimer(cfg.Tuning.ShutdownDBClose)
-		defer timer.Stop()
-		select {
-		case closeErr := <-closeDone:
-			if closeErr != nil {
-				logger.WarnContext(context.WithoutCancel(signalCtx), "database close failed", slog.Any("error", closeErr))
-			}
-		case <-timer.C:
-			logger.WarnContext(context.WithoutCancel(signalCtx), "database close timeout exceeded")
-		}
-	}
+	closeStore := sync.OnceFunc(func() {
+		closeStoreWithTimeout(context.WithoutCancel(signalCtx), logger, store, cfg.Tuning.ShutdownDBClose)
+	})
 	defer closeStore()
 
-	if code, ok := runStartupStep(signalCtx, logger, "verify_schema", cfg.Tuning, func(ctx context.Context) error {
-		return store.VerifySchema(ctx)
-	}, postgres.ErrPrecondition, exitDatabase); !ok {
+	if code, ok := runStartupStep(signalCtx, logger, "check_cutover", cfg.Tuning, store.CheckCutoverResiduals,
+		postgres.ErrPrecondition, exitDatabase); !ok {
 		return code
 	}
 
+	var recovery attendance.StartupRecovery
 	if code, ok := runStartupStep(signalCtx, logger, "recover_startup", cfg.Tuning, func(ctx context.Context) error {
-		_, recErr := store.RecoverStartup(ctx, roster, time.Now().In(attendance.JST).Truncate(time.Microsecond))
+		rec, recErr := store.RecoverStartup(ctx, roster, time.Now().In(attendance.JST).Truncate(time.Microsecond))
+		recovery = rec
 		return recErr
 	}, postgres.ErrPrecondition, exitDatabase); !ok {
 		return code
 	}
+	logger.InfoContext(signalCtx, "database startup recovery complete",
+		slog.Int("members_added", recovery.MembersAdded),
+		slog.Int("members_renamed", recovery.MembersRenamed),
+		slog.Int("recovered_failed_notifications", recovery.RecoveredFailedCount),
+	)
 
 	dc, err := discord.NewClient(discord.Options{
 		Token:               cfg.DiscordToken.Value(),
@@ -260,6 +249,23 @@ func buildRoster(members []config.MemberConfig) attendance.Roster {
 		}
 	}
 	return attendance.Roster{Members: out}
+}
+
+func closeStoreWithTimeout(ctx context.Context, logger *slog.Logger, store *postgres.Store, timeout time.Duration) {
+	done := make(chan error, 1)
+	go func() {
+		done <- store.Close()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			logger.WarnContext(ctx, "database close failed", slog.Any("error", err))
+		}
+	case <-timer.C:
+		logger.WarnContext(ctx, "database close timeout exceeded")
+	}
 }
 
 func logStartupMetadata(ctx context.Context, logger *slog.Logger) {

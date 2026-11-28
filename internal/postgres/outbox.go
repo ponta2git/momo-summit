@@ -10,7 +10,7 @@ import (
 )
 
 // All SQL touching public.discord_notifications lives exclusively in this file
-// (plus the startup cutover check in schema.go) and hardcodes family = 'attendance'.
+// (plus the startup cutover check in cutover.go) and hardcodes family = 'attendance'.
 const (
 	queryPeekHeadPendingSQL = `
 SELECT id, dedupe_key, payload::text, next_attempt_at, attempt_count, max_attempts, created_at
@@ -20,6 +20,7 @@ SELECT id, dedupe_key, payload::text, next_attempt_at, attempt_count, max_attemp
  ORDER BY created_at ASC, id ASC
  LIMIT 1`
 
+	// The recovery window includes rows created exactly 24 hours ago.
 	queryRecoverRecentFailedSQL = `
 UPDATE public.discord_notifications
    SET status = 'PENDING',
@@ -44,9 +45,6 @@ UPDATE public.discord_notifications
    AND id = $1::text
    AND status = 'PENDING'`
 )
-
-// Keep recovery SQL constant referenced for static SQL guard inspection.
-var _ = queryRecoverRecentFailedSQL
 
 // PeekHeadPending returns the head-of-line PENDING attendance notification
 // without filtering by next_attempt_at so retries are never overtaken.
@@ -73,6 +71,13 @@ func (s *Store) PeekHeadPending(ctx context.Context) (*attendance.OutboxItem, bo
 	return &item, true, nil
 }
 
+// requeueRecentFailed returns unpurged FAILED attendance notifications created
+// within attendance.StartupFailedRecoveryWindow to PENDING as the same rows with
+// a fresh attempt budget. Older FAILED rows and CANCELLED rows stay terminal.
+func requeueRecentFailed(ctx context.Context, tx *sql.Tx, now time.Time) (int, error) {
+	return execRowsAffected(ctx, tx, queryRecoverRecentFailedSQL, now, now.Add(-attendance.StartupFailedRecoveryWindow))
+}
+
 // CompleteDelivery marks a PENDING attendance notification DELIVERED and, for
 // initial ask posts, saves sessions.ask_message_id in the same transaction.
 func (s *Store) CompleteDelivery(_ context.Context, _ time.Time, _ attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error) {
@@ -88,16 +93,14 @@ func (s *Store) FailDelivery(_ context.Context, _ time.Time, _ attendance.Delive
 // to CANCELLED (reminder_expired) without sending.
 func (s *Store) CancelExpiredNotification(ctx context.Context, now time.Time, id string) error {
 	return s.inTx(ctx, "cancel_expired_notification", func(txCtx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(
+		_, err := tx.ExecContext(
 			txCtx,
 			queryCancelExpiredNotificationSQL,
 			id,
 			now,
 			string(attendance.NotificationCancelReminderExpired),
-		); err != nil {
-			return classifyError("cancel_expired_notification", err)
-		}
-		return nil
+		)
+		return err
 	})
 }
 

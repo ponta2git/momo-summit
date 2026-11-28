@@ -85,8 +85,9 @@ func (s *Store) Stats() sql.DBStats {
 }
 
 // inTx runs fn inside a READ COMMITTED transaction with transaction-local
-// statement, lock, and idle-in-transaction timeouts (PgBouncer safe).
-func (s *Store) inTx(ctx context.Context, op string, fn func(ctx context.Context, tx *sql.Tx) error) (retErr error) {
+// statement, lock, and idle-in-transaction timeouts (PgBouncer safe), and
+// sanitizes every returned error through classifyError.
+func (s *Store) inTx(ctx context.Context, op string, fn func(ctx context.Context, tx *sql.Tx) error) error {
 	txCtx, cancel := context.WithTimeout(ctx, s.opts.TxTimeout)
 	defer cancel()
 
@@ -94,11 +95,7 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(ctx context.Context
 	if err != nil {
 		return classifyError(op, err)
 	}
-	defer func() {
-		if retErr != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	defer func() { _ = tx.Rollback() }()
 
 	const setTxTimeoutsSQL = `
 SELECT set_config('statement_timeout', $1::text, true),
@@ -116,7 +113,7 @@ SELECT set_config('statement_timeout', $1::text, true),
 	}
 
 	if err := fn(txCtx, tx); err != nil {
-		return err
+		return classifyError(op, err)
 	}
 
 	if err := tx.Commit(); err != nil {

@@ -8,8 +8,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// ErrPrecondition marks a fatal startup DB precondition failure (schema
-// mismatch, legacy cutover residual, or permanent auth/permission SQLSTATE).
+// ErrPrecondition marks a fatal startup DB precondition failure (invalid
+// connection config, legacy cutover residual, or permanent auth/permission
+// SQLSTATE).
 var ErrPrecondition = errors.New("database precondition failed")
 
 // ErrNotImplemented marks an architecture skeleton method awaiting feature implementation.
@@ -78,6 +79,9 @@ func isFatalSQLState(code string) bool {
 func classifyError(op string, err error) error {
 	if err == nil {
 		return nil
+	}
+	if existing, ok := errors.AsType[*Error](err); ok {
+		return existing
 	}
 	if errors.Is(err, ErrPrecondition) {
 		return &Error{Op: op, Kind: ErrorKindPrecondition}
