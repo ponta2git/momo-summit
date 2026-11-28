@@ -25,8 +25,8 @@ Discord の応答期限（3 秒）に間に合わせつつ、起動時の DB 復
 
 | 入力種別 | 処理順序 |
 |---|---|
-| ボタン（Component） | `deferUpdate` で応答を確保 → 未 ready なら ephemeral で再試行を案内して終了 → 入口検証 → DB 状態検証 → 業務処理 → commit 後の再描画 |
-| スラッシュコマンド | 未 ready なら即時 ephemeral で再試行を案内して終了 → 受理時は `deferReply` または `reply` → 入口検証 → DB 状態検証 → 業務処理 → 応答更新 |
+| ボタン（Component） | `deferUpdate` で応答を確保 → 業務受付前または停止処理中（未 ready）なら ephemeral で再試行を案内して終了 → 入口検証 → DB 状態検証 → 業務処理 → commit 後の再描画 |
+| スラッシュコマンド | 業務受付前または停止処理中（未 ready）なら即時 ephemeral で再試行を案内して終了 → 受理時は `deferReply` または `reply` → 入口検証 → DB 状態検証 → 業務処理 → 応答更新 |
 
 - 応答（ack）に失敗した場合は業務処理を開始しない。
 - **入口検証**は軽い順に `設定されたサーバー → 設定されたチャンネル → 固定メンバー → 入力・custom_id の構文` とし、入口検証を通る前に DB を読まない・書き換えない。操作者は常に Discord が認証したユーザー ID を使う。
@@ -55,7 +55,7 @@ Discord の応答期限（3 秒）に間に合わせつつ、起動時の DB 復
 
 ### スラッシュコマンド同期
 
-コマンドは 4 つ固定（`/ask`・`/cancel`・`/cancel_week`・`/status`）であるため、Bot 起動時にサーバー単位の一括上書き（bulk overwrite）で 1 回同期する。専用の同期 CLI や事前比較・再取得検証器は持たない。
+コマンドは 4 つ固定（`/ask`・`/cancel`・`/cancel_week`・`/status`）であるため、Bot の起動ごとにサーバー単位の一括上書き（bulk overwrite）で同期する。初回は Gateway 接続前に試行し、一時失敗時は起動を続けてバックグラウンドで再試行する。専用の同期 CLI や事前比較・再取得検証器は持たない。
 
 ## 共有 DB と通知配送
 
@@ -101,8 +101,8 @@ Go 版が読み書きするテーブルは `members`、`sessions`、`weekly_ask_
   - 出欠通知はすべて単発投稿のため `discord_notification_parts` と `discord_notification_attendance` への新規書込みは行わず、`part_count = 0`・`renderer_version = NULL` のままとする。
   - 新規登録時は、`id`（既定値なしの text 主キー。同一 transaction で複数登録しても登録順が保たれる単調増加の識別子。例: 時刻＋連番または UUIDv7）、`dedupe_key`（Session 単位は `<sessionId>:<通知種別>`、週次停止は `<weekKey>:weekly_ask_disabled`）、送信に必要な最小 JSON の `payload`、Go 標準 SHA-256（64 桁小文字 16 進）の `payload_hash` を保存する。
   - 終端状態（`DELIVERED` / `FAILED` / `CANCELLED`）へ更新するときは必ず `terminal_at = now` を同時に設定する（`DELIVERED` 時は `delivered_at = now` も設定）。
-  - ワーカーは `family = 'attendance' AND status = 'PENDING'` の**先頭 1 件**（`created_at` 昇順、`id` 昇順）だけを対象とし、`next_attempt_at <= now` なら送信する。一時失敗時は指数バックオフで `next_attempt_at` を進め、その行を追い越さずに待機することで、金曜中止通知と土曜募集通知などの送信順序を守る。試行上限（DB 既定の 10 回）を超えたら `FAILED`（`terminal_at = now`）にして次へ進む。
-  - 送信成功時は `WHERE id = $1 AND status = 'PENDING'` の条件付き UPDATE で `DELIVERED` にする。募集メッセージの初回投稿であれば、`sessions.ask_message_id`（`WHERE ask_message_id IS NULL`）の保存と `DELIVERED` 更新を**同一 transaction** で確定する。
+  - ワーカーは `family = 'attendance' AND status = 'PENDING'` の**先頭 1 件**（`created_at` 昇順、`id` 昇順）だけを対象とし、`next_attempt_at <= now` なら送信する。リマインド通知の配送直前にすでに `now >= 開始時刻` となっている場合は事後の冗長通知になるため送信せず、`status = 'CANCELLED'`（`cancel_reason = 'reminder_expired'`、`terminal_at = now`）へ終端化して次へ進む。初回送信を 1 回目と数え、一時失敗後の `attempt_count` がその行の `max_attempts`（DB 既定 10）に達したら `FAILED`（`terminal_at = now`）として次へ進み、それ未満なら指数バックオフで `next_attempt_at` を進めて追い越さずに待機する（金曜中止通知と土曜募集通知などの送信順序を守る）。恒久的な 4xx 応答（429 を除く）または payload 復号不能の場合は試行上限を待たず `FAILED`（`terminal_at = now`）にして次へ進む。
+  - 送信成功時は `WHERE family = 'attendance' AND id = $1 AND status = 'PENDING'` の条件付き UPDATE で `DELIVERED` にする。募集メッセージの初回投稿であれば、`sessions.ask_message_id`（`WHERE ask_message_id IS NULL`）の保存と `DELIVERED` 更新を**同一 transaction** で確定する。
   - Discord と PostgreSQL の原子的 commit はできないため、送達結果が不明な場合は重複を許容して再試行する（通知 ID 由来の安定 `nonce` を補助に使えるが、exactly-once は保証しない）。
 - **単一ループと 1 本のタイマ**:
   - 定期的なポーリングや外部 cron ライブラリは使わず、単一のイベントループと 1 本の `time.Timer` で駆動する。
@@ -113,5 +113,5 @@ Go 版が読み書きするテーブルは `members`、`sessions`、`weekly_ask_
     4. 次の起床時刻 = `min(family = 'attendance' の先頭 PENDING の next_attempt_at, 進行中 Session の締切またはリマインド時刻, 次回の金曜 08:00 JST)` を計算し、タイマを再設定して待機（待機中は DB へ接続しない）
   - DB の一時障害時はループ内の指数バックオフで再試行し、30 分ごとの定期監視（supervisor）は持たない。
 - **起動時の回復と履歴整理**:
-  - 起動時のみ、`family = 'attendance' AND status = 'FAILED' AND purged_at IS NULL` の行を同じ行のまま `status = 'PENDING'`、`attempt_count = 0`、`retry_cycle = retry_cycle + 1`、`last_error = NULL`、`terminal_at = NULL`、`next_attempt_at = now` へ更新して再試行する。`CANCELLED` は戻さない。
+  - 起動時は、失敗理由を問わず、`family = 'attendance' AND status = 'FAILED' AND purged_at IS NULL AND created_at >= now - interval '24 hours'` の行（ちょうど 24 時間前を含む）を同じ行のまま `status = 'PENDING'`、`attempt_count = 0`、`retry_cycle = retry_cycle + 1`、`last_error = NULL`、`terminal_at = NULL`、`next_attempt_at = now` へ更新して再試行する。作成から 24 時間を超えた `FAILED` 行は古いメンション通知の再送や先頭詰まりを防ぐため復帰させず、`FAILED` のまま終端から 30 日以上経過した後に履歴整理の対象とする。`CANCELLED` は戻さない。
   - 独立した日次整理 cron は持たない。必要であれば週 1 回の金曜自動募集処理のついでに、`family = 'attendance' AND status IN ('DELIVERED','FAILED','CANCELLED') AND purged_at IS NULL AND claim_token IS NULL AND terminal_at <= cutoff`（終端から 30 日以上経過、かつ `IN_FLIGHT` の part が残っていない行）を対象に、同一 transaction で旧履歴の `discord_notification_parts` 行を削除し、親の `payload = NULL`、`delivery_context = NULL`、`last_error = NULL`、`purged_at = now` を更新する。親の ID・`dedupe_key`・`payload_hash`・終端状態は保持し、`PENDING` は整理しない。
