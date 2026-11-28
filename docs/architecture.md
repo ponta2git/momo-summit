@@ -74,7 +74,7 @@ attendance ──► (stdlib ONLY)
 - **静的検査による保護（[.golangci.yml](../.golangci.yml)）**:
   - `depguard` で上図の禁止 import（`attendance` の外部/内部 import 禁止、`postgres` から `discord`/`ui`/`bot`/`config` 禁止、`bot` から `postgres`/`config` 禁止等）を検査する。
   - `forbidigo` で `sql.(DB|Tx|Conn).Prepare(Context)`、`time.Local`、`time.LoadLocation`、および純粋層（`attendance`/`ui`/`postgres`）での `time.Now` を禁止する。
-- **テスト支援パッケージ**: 統合テスト用の一時 DB を用意する `internal/postgres/pgtest` は上表の 6 パッケージに数えず、テストからだけ import する。
+- **テスト支援パッケージ**: 統合テスト用の一時 DB を用意する `internal/postgres/pgtest` は上表の 6 パッケージに数えず、`_test.go` からだけ import する（`depguard` で検査）。
 
 ---
 

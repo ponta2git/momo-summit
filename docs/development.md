@@ -36,7 +36,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$(go tool -n -modfile=tools/go.mod golang
 | `MOMO_SUMMIT_TEST_DATABASE_URL` | database を作成・削除できる role の接続文字列 |
 | `MOMO_DB_DIR` | `momo-db` の checkout の絶対パス（`go test` は package ごとに作業 directory を変えるため相対パスは使えない）。`drizzle/meta/_journal.json` の順に `drizzle/*.sql` を適用する |
 
-最初に、`momo-db` の migration を適用した雛形の database を作る。migration が入れる seed の行（固定メンバーなど）は、Bot が使う 7 テーブルを空にして消す。雛形の名前は migration の内容から決まり、内容が同じ間は次の実行でも使い回す（雛形は削除しないので、使い終えたら PostgreSQL ごと止める）。各テストは雛形を複製した database を使い、終了時に削除する。複製した database の既定 TimeZone は UTC でも JST でもない値にしてあり、SQL がセッションの TimeZone に依存すると失敗する。用意する処理は [internal/postgres/pgtest](../internal/postgres/pgtest/pgtest.go) にあり、このパッケージはテストからだけ import する。
+最初に、`momo-db` の migration を適用した雛形の database を作る。migration が入れる seed の行（固定メンバーなど）は、Bot が使う 7 テーブルを空にして消す。雛形の名前は migration の内容から決まり、内容が同じ間は次の実行でも使い回す（雛形は削除しないので、使い終えたら PostgreSQL ごと止める）。各テストは雛形を複製した database を使い、終了時に削除する。複製した database の既定 TimeZone は UTC でも JST でもない値にしてあり、SQL がセッションの TimeZone に依存すると失敗する。用意する処理は [internal/postgres/pgtest](../internal/postgres/pgtest/pgtest.go) にあり、このパッケージは `_test.go` からだけ import する。本番コードから import すると `testing` ごとバイナリに入るため、`depguard` が止める。
 
 手元では次のように実行する。CI と同じ結果にするには、`momo-db` を CI の `ref` と同じ commit にしておく。
 
