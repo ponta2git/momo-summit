@@ -25,7 +25,7 @@
 ## M1　DB 統合テスト基盤と起動時復旧
 
 - **実装**
-  - `momo-db` の 0106 適用済み版（`c3af2d7`）から利用する 7 テーブルの DDL を出典付きで `internal/postgres/testdata/` に固定し、CI に一時 PostgreSQL 18 で走る統合テストを加える（通常の単体テストは DB 不要のまま維持）。
+  - CI で `momo-db` を 0106 適用済み版（`c3af2d7`）に固定して checkout し、その全 migration を適用した一時 PostgreSQL 18 で走る統合テストを加える（DDL はこのリポジトリに複製しない。通常の単体テストは DB 不要のまま維持）。
   - Go の順延元定数を DB 契約の `postponed` に合わせる。
   - `VerifySchema` からテーブル一覧照合を取り除き、切替期間中の旧状態・`IN_FLIGHT` 残存確認のみ残す（接続先の migration 適用履歴は配備承認前に確認する）。
   - `RecoverStartup`（固定 4 名の非破壊同期と、作成 24 時間以内の未整理 `FAILED` 出欠通知の復帰）を実装する。

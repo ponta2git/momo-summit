@@ -19,6 +19,19 @@ jobs:
       image_digest: ${{ steps.publish.outputs.image_digest }}
     env:
       CGO_ENABLED: '0'
+    services:
+      # 統合テスト用の使い捨て DB。momo-db の migration を適用して使う。
+      postgres:
+        image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - name: Check release PR source
         if: github.base_ref == 'main'
@@ -34,6 +47,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          persist-credentials: false
+      # 統合テストが前提にする共有 DB の schema。Bot が必要とする migration まで含む
+      # momo-db の commit に固定する（docs/development.md の「統合テスト」）。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ponta2git/momo-db
+          ref: c3af2d728c481017637667cae018a1fe49bf7a5f # migration 0106
+          path: .momo-db
           persist-credentials: false
       - name: Select image checks
         id: scope
@@ -51,6 +72,9 @@ jobs:
       - name: Check application module
         run: go mod tidy -diff
       - name: Test and vet
+        env:
+          MOMO_SUMMIT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+          MOMO_DB_DIR: ${{ github.workspace }}/.momo-db
         run: go test -vet=all ./...
       - name: Check modernizations
         run: go fix -diff ./...

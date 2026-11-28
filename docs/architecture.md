@@ -42,7 +42,7 @@
 
 ## 2. パッケージ構成と依存境界
 
-配備対象は単一バイナリであり専用 CLI も持たないため（[contracts.md](./contracts.md#スラッシュコマンド同期)）、実行入口はルート [main.go](../main.go)、実装は `internal/` 配下の 6 パッケージとする。SQL を `internal/postgres` の Go 文字列定数に置き、テスト用 DDL を `testdata/` に隔離することで、既存の [Dockerfile](../Dockerfile)・[.dockerignore](../.dockerignore)・[fly.toml](../fly.toml) を変更せず維持できる。
+配備対象は単一バイナリであり専用 CLI も持たないため（[contracts.md](./contracts.md#スラッシュコマンド同期)）、実行入口はルート [main.go](../main.go)、実装は `internal/` 配下の 6 パッケージとする。SQL を `internal/postgres` の Go 文字列定数に置き、テスト用の schema を複製せず `momo-db` から取得することで、既存の [Dockerfile](../Dockerfile)・[.dockerignore](../.dockerignore)・[fly.toml](../fly.toml) を変更せず維持できる。
 
 | パッケージ | 責務（1 文） | 内部 import | 直接外部依存 |
 |---|---|---|---|
@@ -74,6 +74,7 @@ attendance ──► (stdlib ONLY)
 - **静的検査による保護（[.golangci.yml](../.golangci.yml)）**:
   - `depguard` で上図の禁止 import（`attendance` の外部/内部 import 禁止、`postgres` から `discord`/`ui`/`bot`/`config` 禁止、`bot` から `postgres`/`config` 禁止等）を検査する。
   - `forbidigo` で `sql.(DB|Tx|Conn).Prepare(Context)`、`time.Local`、`time.LoadLocation`、および純粋層（`attendance`/`ui`/`postgres`）での `time.Now` を禁止する。
+- **テスト支援パッケージ**: 統合テスト用の一時 DB を用意する `internal/postgres/pgtest` は上表の 6 パッケージに数えず、テストからだけ import する。
 
 ---
 
@@ -144,7 +145,7 @@ attendance ──► (stdlib ONLY)
 
 ### 共有 DB の互換性と切替期間の起動処理
 
-- スキーマ定義の正本は `momo-db` に置く。CI では共有 DDL に対して Bot の SQL を実行し、保存結果・一意制約による拒否・既存データの読取りを確認する。配備時は対象 DB の migration 適用履歴を確認する。[共有 DB の契約](./contracts.md#スキーマ前提と-id-互換性)
+- スキーマ定義の正本は `momo-db` に置き、このリポジトリに DDL を複製しない。CI では commit を固定した `momo-db` の migration を適用した DB に対して Bot の SQL を実行し、保存結果・一意制約による拒否・既存データの読取りを確認する（[development.md](./development.md#統合テスト)）。配備時は対象 DB の migration 適用履歴を確認する。[共有 DB の契約](./contracts.md#スキーマ前提と-id-互換性)
 - 旧版との切替期間中は、起動時復旧の前に旧版固有の Session 状態（`POSTPONE_VOTING`・`CANCELLED`）と `family = 'attendance'` の `IN_FLIGHT` 通知を確認し、残っていれば終了コード 4 で停止する。初回切替・切戻し時には運用手順に従って全対象の残存 0 件を別途確認し、切替手順の撤去と同時にこの暫定検査も外す。[旧版からの切替](./operations.md#旧-summit-からの切替)
 
 ---
@@ -247,7 +248,7 @@ attendance ──► (stdlib ONLY)
 | テスト層 | 前提条件 | 検証責務 |
 |---|---|---|
 | **ユニットテスト** | DB・Discord・`private/` 不要（`go test -vet=all ./...` で常時実行） | `attendance` の純粋判定と境界時刻、`config` の秘匿と `Tuning.Validate`、`ui` の文面・`custom_id` 解析、`discord` の `AllowedMentions` JSON・単発送信・SDK ログ秘匿・limiter・close code 分類、`postgres` の SQL 静的検査・エラー分類、`bot` の `testing/synctest` による ack 先行・1 単位優先・`pendingConfirmation`・追い越し禁止・空転防止・ドレイン |
-| **実 PostgreSQL 統合テスト** | 一時 PostgreSQL（`momo-db` 公開 DDL スナップショット、`private/` 不要） | 既存行の読取り、重複募集の拒否、Session の中止理由と通知の取消理由（`session_closed` / `session_cancelled` / `reminder_expired`）の保存、UTC 以外のセッション TimeZone での日付往復、全原子性境界、`family = 'result'` 非汚染、疑似 2 プロセス競合 |
+| **実 PostgreSQL 統合テスト** | 一時 PostgreSQL 18 と commit 固定の `momo-db` checkout（`MOMO_SUMMIT_TEST_DATABASE_URL` 設定時のみ。全 migration 適用後に seed を消した雛形を複製、`private/` 不要。手順は [development.md](./development.md#統合テスト)） | 既存行の読取り、重複募集の拒否、Session の中止理由と通知の取消理由（`session_closed` / `session_cancelled` / `reminder_expired`）の保存、UTC 以外のセッション TimeZone での日付往復、全原子性境界、`family = 'result'` 非汚染、疑似 2 プロセス競合 |
 | **静的検査・イメージ検査** | CI `Verify`（[development.md](./development.md)・[operations.md](./operations.md)） | `go mod tidy`・`go fix`・`golangci-lint`（依存境界・`Prepare*` 禁止を含む）・最終 image の Trivy 検査 |
 
 ---
