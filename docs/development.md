@@ -68,7 +68,7 @@ go mod tidy
 
 設定は [.golangci.yml](../.golangci.yml) にあり、選んだ理由をコメントに書いている。
 
-- 誤りの検出、標準 library と Go の慣習への寄せ、このリポジトリの約束の検査に使う。約束には [infrastructure.md](./infrastructure.md) の JSON ログや、設定の TOML の struct tag がある。
+- 誤りの検出、標準 library と Go の慣習への寄せ、このリポジトリの約束の検査に使う。約束には [infrastructure.md](./infrastructure.md) の JSON ログや設定の TOML struct tag、[architecture.md](./architecture.md) のパッケージ依存境界や Transaction Pooler / 時刻制約がある。
 - 関数の長さや複雑さの数値で制限するもの、Go の慣習と異なる書き方を求めるものは入れない。
 - `Close` を含め、戻り値の error はすべて扱う。意図して捨てるときは `_ =` で明示する。
 - 指摘を抑えるときは `//nolint:<linter> // 理由` と書く。linter 名と理由がないと `nolintlint` が指摘する。

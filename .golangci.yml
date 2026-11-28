@@ -85,6 +85,7 @@ linters:
               desc: math/rand/v2 を使う
             - pkg: github.com/pkg/errors
               desc: 標準の errors と fmt.Errorf の %w を使う
+        # パッケージ依存境界の根拠は docs/architecture.md を参照。
         attendance_pure:
           files:
             - "**/internal/attendance/*.go"
@@ -148,6 +149,7 @@ linters:
       forbid:
         - pattern: ^(fmt\.Print(f|ln)?|print|println)$
           msg: stdout は JSON のログだけにする。log/slog を使う
+        # 時刻・Transaction Pooler 制約の根拠は docs/architecture.md を参照。
         - pattern: ^time\.(Local|LoadLocation)$
           msg: 業務時刻は明示的な attendance.JST（time.FixedZone）を使う
         - pattern: ^(database/)?sql\.(DB|Tx|Conn)\.Prepare(Context)?$

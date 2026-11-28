@@ -1,5 +1,18 @@
 # momo-summit の開発方針
 
+## 参照文書（docs/）
+
+設計・実装・設定・運用の作業に入る前に、内容に対応する `docs/` 配下の正本文書を確認する（無関係な文書を毎回すべて読む必要はない）。仕様・契約・アーキテクチャ境界・運用手順に関わる変更では、該当する文書も同じ変更で更新する。
+
+| 文書 | 正本として扱う内容 | 主に参照する場面 |
+|---|---|---|
+| [docs/requirements.md](docs/requirements.md) | 業務仕様・状態遷移・コマンド・メッセージ文面 | 機能実装・仕様確認・受入条件の判定 |
+| [docs/contracts.md](docs/contracts.md) | 時刻・Discord・共有 DB（`momo-db`）・outbox・スケジューラの外部契約 | DB / Discord / 時刻・排他・通知配送の実装と変更 |
+| [docs/architecture.md](docs/architecture.md) | パッケージ構成・依存境界・並行制御・ライフサイクル・設定分離・チューニング方針 | パッケージ追加・境界設計・エラー/停止制御・性能調整・依存選定 |
+| [docs/infrastructure.md](docs/infrastructure.md) | Fly.io / Neon 構成・設定入力・停止再起動・ログ・ビルド条件 | 環境変数・設定読込・Docker / Fly 設定・ログ設計 |
+| [docs/development.md](docs/development.md) | 整形・静的検査・`go fix`・ツール管理（[.golangci.yml](.golangci.yml)） | コード変更後の検証・linter 設定変更 |
+| [docs/operations.md](docs/operations.md) | ブランチ運用・承認配備・禁止時間帯・rollback・DB 復元・旧 `summit` 切替 | CI/CD 変更・リリース・本番操作の明示依頼時 |
+
 ## 要件と実装
 
 - 変更の要否と受入条件は、利用者の要求・要件から決める。旧 `summit` の挙動と明示された要件が食い違うときは、要件を優先する。
