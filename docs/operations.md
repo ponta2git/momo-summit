@@ -11,7 +11,7 @@ Fly.io と Neon を操作する手順をまとめる。構成と、その理由�
 
 ## ブランチとリリース候補
 
-日常の変更は作業ブランチから `develop` への PR にして squash merge する。リリースする `develop` の commit から `release/*` を切り、同じリポジトリの `main` へ PR を作って merge commit で取り込む。GitHub の default branch は `main` とし、`develop` と `main` の両方に PR 必須・必須チェック `PR / Verify` を設定する。
+日常の変更は作業ブランチから `develop` への PR にして squash merge する。リリースする `develop` の commit から `release/*` を切り、同じリポジトリの `main` へ PR を作って merge commit で取り込む。GitHub の default branch は `main` とし、`develop` と `main` の両方に PR 必須・必須チェック `PR / Verify`・会話の解決必須を設定し、force push と削除を禁止する。`main` は管理者にも適用する。`develop` は管理者に適用せず、文書だけの更新などはオーナーが PR を経由せず直接 push してよい。直接 push は CI を通らないため、コードの変更は PR で入れる。
 
 | タイミング | 検証と成果物 |
 |---|---|
