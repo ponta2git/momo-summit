@@ -1,0 +1,8 @@
+# 許可リスト。build に使う Go の入力だけを context に入れ、private/ や
+# ローカルの設定が builder へ送られないようにする。
+# Go のソースを internal/ 以外の directory に置くときは、ここに足す。
+*
+!go.mod
+!go.sum
+!*.go
+!internal/**/*.go

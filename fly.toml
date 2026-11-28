@@ -1,0 +1,17 @@
+# Fly.io の Machine 構成。各値の理由は docs/infrastructure.md。
+# 対象の app はここに書かず、fly の実行時に -a で指定する。
+
+primary_region = "nrt"
+kill_signal = "SIGTERM"
+kill_timeout = 30
+
+[deploy]
+  strategy = "immediate"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+
+[[restart]]
+  policy = "on-failure"
+  retries = 10
