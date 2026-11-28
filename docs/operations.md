@@ -15,7 +15,7 @@ Fly.io と Neon を操作する手順をまとめる。構成と、その理由�
 
 | タイミング | 検証と成果物 |
 |---|---|
-| 通常 PR | Linux で本番と同じ `CGO_ENABLED=0` を使い、Go のテストと vet を実行する。Dockerfile、ビルド対象を決める `.dockerignore`、Go の依存定義、CI を変更した PR では最終 image も検査する。 |
+| 通常 PR | Linux で本番と同じ `CGO_ENABLED=0` を使い、整形と静的検査（[development.md](./development.md)）、Go のテストと vet を実行する。Dockerfile、ビルド対象を決める `.dockerignore`、Go の依存定義、CI を変更した PR では最終 image も検査する。 |
 | release PR | マージ予定のコードで同じチェックと最終 image の Trivy 検査を行う。修正版のある HIGH・CRITICAL が残るとマージを止める。 |
 | `main` へのマージ後 | 実際の commit で再検証し、合格した image を GHCR に登録する。Actions の `Release / Verify` に commit と digest が表示され、`Deploy to Fly` が本番承認を待つ。 |
 

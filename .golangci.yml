@@ -1,0 +1,161 @@
+# golangci-lint v2 の設定。使い方は docs/development.md。
+#
+# 版は tools/go.mod で固定し、go tool で動かす。版を上げたら、既定値や
+# linter の増減を確かめてからこの設定を見直す。
+version: "2"
+
+linters:
+  # 版を上げても linter が勝手に増えないよう、使うものを列挙する。
+  default: none
+  enable:
+    # 標準の構成。
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+
+    # 誤りを見つける。
+    - asasalint
+    # 識別子は ASCII にする。日本語の識別子は大文字で始められず、export できない。
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - containedctx
+    - durationcheck
+    - errchkjson
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - forcetypeassert
+    - gocheckcompilerdirectives
+    - gocritic
+    - gosec
+    - makezero
+    - musttag
+    - nilerr
+    - nilnesserr
+    - noctx
+    - reassign
+    - recvcheck
+    - rowserrcheck
+    - sqlclosecheck
+    - unparam
+
+    # 標準 library と Go の慣習に寄せる。
+    - errname
+    - exptostd
+    - mirror
+    - predeclared
+    - unconvert
+    - usestdlibvars
+    - usetesting
+
+    # テストの書き方。
+    - thelper
+    - tparallel
+
+    # このリポジトリの約束。
+    - depguard
+    - forbidigo
+    - gomoddirectives
+    - nolintlint
+    - sloglint
+
+  settings:
+    depguard:
+      rules:
+        main:
+          deny:
+            - pkg: log$
+              desc: ログは log/slog の JSON で stdout に出す（docs/infrastructure.md）
+            - pkg: math/rand$
+              desc: math/rand/v2 を使う
+            - pkg: github.com/pkg/errors
+              desc: 標準の errors と fmt.Errorf の %w を使う
+
+    forbidigo:
+      forbid:
+        - pattern: ^(fmt\.Print(f|ln)?|print|println)$
+          msg: stdout は JSON のログだけにする。log/slog を使う
+      analyze-types: true
+
+    govet:
+      enable-all: true
+      disable:
+        # 読みやすさより省メモリを優先させる並べ替えは求めない。
+        - fieldalignment
+        # `if err := ...; err != nil` のような慣用の隠蔽まで報告される。
+        - shadow
+
+    gosec:
+      excludes:
+        # 戻り値の error の検査は errcheck に任せ、同じ指摘を重ねない。
+        - G104
+
+    gomoddirectives:
+      # 開発用の tool は tools/go.mod に置き、アプリの依存と混ぜない。
+      tool-forbidden: true
+
+    musttag:
+      # 設定の TOML は pelletier/go-toml/v2 で読む（docs/infrastructure.md）。
+      functions:
+        - name: github.com/pelletier/go-toml/v2.Unmarshal
+          tag: toml
+          arg-pos: 1
+        - name: (*github.com/pelletier/go-toml/v2.Decoder).Decode
+          tag: toml
+          arg-pos: 0
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    sloglint:
+      # context.Context が手元にあるときは InfoContext などを使う。
+      context: scope
+      static-msg: true
+      key-naming-case: snake
+      # JSONHandler が出力する組み込みの key と重ねない。
+      forbidden-keys:
+        - time
+        - level
+        - msg
+        - source
+
+    staticcheck:
+      # 既定で外れている命名（ST1003）、receiver 名（ST1016）、doc comment の
+      # 形（ST1020〜ST1022）も Go の慣習なので検査する。
+      checks:
+        - all
+        # internal の package にまで package comment を求めない。
+        - -ST1000
+
+    usestdlibvars:
+      # 日付は time.January などの定数と time.DateOnly などの layout で書く。
+      time-date-month: true
+      time-layout: true
+
+    usetesting:
+      # テストでは t.Context() を使う。
+      context-background: true
+      context-todo: true
+      os-temp-dir: true
+
+issues:
+  # linter ごとの件数と、同じ文面の件数に上限を設けない。
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      # module path に "." がないので、指定しないと標準 library と区別できない。
+      module-path: momo-summit
+    goimports:
+      # import は標準 library、外部、このリポジトリの順に分ける。
+      local-prefixes:
+        - momo-summit
