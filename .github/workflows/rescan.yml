@@ -1,0 +1,48 @@
+name: Rescan deployed image
+on:
+  schedule:
+    - cron: '23 3 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scan:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.PRODUCTION_RESCAN == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production-read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567
+        with:
+          version: v0.76.0
+      - name: Identify the running Machine image
+        id: machine
+        env:
+          FLY_APP: ${{ secrets.FLY_APP }}
+          FLY_READ_TOKEN: ${{ secrets.FLY_READ_TOKEN }}
+        run: |
+          : "${FLY_APP:?Configure production-read}" "${FLY_READ_TOKEN:?Configure production-read}"
+          digest=$(curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $FLY_READ_TOKEN" \
+            "https://api.machines.dev/v1/apps/$FLY_APP/machines" | jq -er '
+              if type == "array" and length == 1 and .[0].state == "started"
+              then .[0].image_ref.digest | strings | select(test("^sha256:[0-9a-f]{64}$"))
+              else error("expected one started Machine") end')
+          printf 'ref=ghcr.io/%s@%s\n' "${GITHUB_REPOSITORY,,}" "$digest" >> "$GITHUB_OUTPUT"
+      - name: Check the deployed digest including unfixed findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.machine.outputs.ref }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash scripts/ci/scan-image.sh deployed "$IMAGE"
