@@ -90,7 +90,7 @@ Go の標準 library は TOML を読めないので、読込には `github.com/p
 ## build と image
 
 - [.dockerignore](../.dockerignore) は許可リストで、`Dockerfile` の `COPY . .` が取り込むのは `go.mod`、`go.sum`、Go のソースだけになる。`private/` は builder へ送られない。
-- build は Fly の remote builder で行う。障害時に戻す先は、過去に deploy して動いていた image にする（[rollback](./operations.md#rollback)）。
+- GitHub Actions が `linux/amd64` の最終 image を build し、Trivy で OS と Go binary の両方を検査する。運用では検査済みの digest を指定する。障害時は以前に動いていた image と、その commit の設定に戻す（[配備と復旧](./operations.md#deploy)）。
 
 ## 他の app から受信する場合
 
