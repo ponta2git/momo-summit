@@ -48,10 +48,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Check application module
+        run: go mod tidy -diff
       - name: Test and vet
-        run: |
-          go test ./...
-          go vet ./...
+        run: go test -vet=all ./...
+      - name: Check modernizations
+        run: go fix -diff ./...
+      - name: Check tools module
+        run: go mod tidy -C tools -diff
+      - name: Lint and check formatting
+        run: go tool -modfile=tools/go.mod golangci-lint run
 
       - name: Build Fly runtime
         if: steps.scope.outputs.scan == 'true'
