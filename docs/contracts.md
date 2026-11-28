@@ -87,7 +87,7 @@ schema と migration は `momo-db` が所有し、`momo-result` と同じ Postgr
   - `held_events`: `session_id` 一意（NULL 許容）。`DECIDED → COMPLETED` 遷移と同一 transaction で作成する
   - `discord_notifications`: `dedupe_key` 一意。`discord_notification_attendance` は所有者ごとの `(aggregate_revision, ordinal)` 一意
 - **Transaction 単位の advisory lock**:
-  - 共有 DB 全体で次のキーをアプリ間・機能間の排他契約として使う。Discord I/O は transaction の外で行う。キー `3` は募集生成系で使うため、衝突防止のため `momo-db` 側にも反映しておく。
+  - 共有 DB 全体で次のキーをアプリ間・機能間の排他契約として使う（`momo-db/docs/discord-notifications.md` と揃える）。Discord I/O は transaction の外で行う。
 
 | ロック | 用途 |
 |---|---|

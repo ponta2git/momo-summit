@@ -134,5 +134,6 @@ Neon の instant restore（PITR）で、branch を過去の時点へ戻す。操
 
 - 旧 `summit` の image へ戻せるようにしておく間は、旧 `summit` が読む secret を消さない。設定の本文は別の名前（`SUMMIT_CONFIG_YAML`）なので、Go 版の `SUMMIT_CONFIG_TOML` と並べて置ける。
 - 旧 `summit` の image へ戻すときは、旧 `summit` のリポジトリの `fly.toml` を使う。起動 command と環境変数がそこにある。
+- 切替と旧 image への切り戻しは、進行中 4 状態（`ASKING` / `POSTPONE_VOTING` / `DECIDED` / `CANCELLED`）の Session と、`PENDING` / `IN_FLIGHT` / 未整理（`purged_at IS NULL`）の `FAILED` 出欠通知が 0 件のときに行う。あわせて、メッセージ ID が未設定のまま残った旧 `POSTPONED` 行がないことも確認する（[contracts.md](./contracts.md#スキーマ前提と-id-互換性)）。
 - 旧 `summit` は、設定があれば `momo-result` からの通知を private network で受けている。切替の前に利用の有無を確認し、続けるなら Go 版に受付を実装して、送る側の接続先と token を揃えてから切り替える。受付のない間に送られた通知は失われる。
 - 別の app として動かす場合は、旧 app の Bot が止まったことを確認してから Go 版を起動する。
