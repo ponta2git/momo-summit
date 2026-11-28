@@ -7,16 +7,6 @@ import (
 	"momo-summit/internal/attendance"
 )
 
-// RecoverStartup synchronizes the fixed 4 members non-destructively and
-// requeues unpurged FAILED attendance notifications created within 24 hours.
-func (s *Store) RecoverStartup(_ context.Context, _ attendance.Roster, _ time.Time) (attendance.StartupRecovery, error) {
-	// Ensure newCanonicalUUID helper stays referenced and verified during skeleton phase.
-	if _, err := newCanonicalUUID(); err != nil {
-		return attendance.StartupRecovery{}, err
-	}
-	return attendance.StartupRecovery{}, ErrNotImplemented
-}
-
 // Ask creates a manual attendance session for today (JST) and enqueues its ask notification.
 func (s *Store) Ask(_ context.Context, _ time.Time, _ attendance.MemberID) (attendance.CommandOutcome, error) {
 	return attendance.CommandOutcome{}, ErrNotImplemented

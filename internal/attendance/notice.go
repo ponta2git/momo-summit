@@ -117,5 +117,7 @@ type DeliveryFailure struct {
 
 // StartupRecovery summarizes DB startup recovery work.
 type StartupRecovery struct {
+	MembersAdded         int
+	MembersRenamed       int
 	RecoveredFailedCount int
 }

@@ -20,6 +20,7 @@ SELECT id, dedupe_key, payload::text, next_attempt_at, attempt_count, max_attemp
  ORDER BY created_at ASC, id ASC
  LIMIT 1`
 
+	// The recovery window includes rows created exactly 24 hours ago.
 	queryRecoverRecentFailedSQL = `
 UPDATE public.discord_notifications
    SET status = 'PENDING',
@@ -45,9 +46,6 @@ UPDATE public.discord_notifications
    AND status = 'PENDING'`
 )
 
-// Keep recovery SQL constant referenced for static SQL guard inspection.
-var _ = queryRecoverRecentFailedSQL
-
 // PeekHeadPending returns the head-of-line PENDING attendance notification
 // without filtering by next_attempt_at so retries are never overtaken.
 func (s *Store) PeekHeadPending(ctx context.Context) (*attendance.OutboxItem, bool, error) {
@@ -71,6 +69,13 @@ func (s *Store) PeekHeadPending(ctx context.Context) (*attendance.OutboxItem, bo
 		return nil, false, classifyError("peek_head_pending", err)
 	}
 	return &item, true, nil
+}
+
+// requeueRecentFailed returns unpurged FAILED attendance notifications created
+// within attendance.StartupFailedRecoveryWindow to PENDING as the same rows with
+// a fresh attempt budget. Older FAILED rows and CANCELLED rows stay terminal.
+func requeueRecentFailed(ctx context.Context, tx *sql.Tx, now time.Time) (int, error) {
+	return execRowsAffected(ctx, tx, queryRecoverRecentFailedSQL, now, now.Add(-attendance.StartupFailedRecoveryWindow))
 }
 
 // CompleteDelivery marks a PENDING attendance notification DELIVERED and, for

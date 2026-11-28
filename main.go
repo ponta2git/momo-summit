@@ -94,18 +94,24 @@ func run() int {
 	}
 	defer closeStore()
 
-	if code, ok := runStartupStep(signalCtx, logger, "verify_schema", cfg.Tuning, func(ctx context.Context) error {
-		return store.VerifySchema(ctx)
-	}, postgres.ErrPrecondition, exitDatabase); !ok {
+	if code, ok := runStartupStep(signalCtx, logger, "check_cutover", cfg.Tuning, store.CheckCutoverResiduals,
+		postgres.ErrPrecondition, exitDatabase); !ok {
 		return code
 	}
 
+	var recovery attendance.StartupRecovery
 	if code, ok := runStartupStep(signalCtx, logger, "recover_startup", cfg.Tuning, func(ctx context.Context) error {
-		_, recErr := store.RecoverStartup(ctx, roster, time.Now().In(attendance.JST).Truncate(time.Microsecond))
+		rec, recErr := store.RecoverStartup(ctx, roster, time.Now().In(attendance.JST).Truncate(time.Microsecond))
+		recovery = rec
 		return recErr
 	}, postgres.ErrPrecondition, exitDatabase); !ok {
 		return code
 	}
+	logger.InfoContext(signalCtx, "database startup recovery complete",
+		slog.Int("members_added", recovery.MembersAdded),
+		slog.Int("members_renamed", recovery.MembersRenamed),
+		slog.Int("recovered_failed_notifications", recovery.RecoveredFailedCount),
+	)
 
 	dc, err := discord.NewClient(discord.Options{
 		Token:               cfg.DiscordToken.Value(),
