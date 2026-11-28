@@ -62,6 +62,18 @@ linters:
     - nolintlint
     - sloglint
 
+  exclusions:
+    rules:
+      # time.Now の禁止は純粋ドメイン・UI・DB 層のみに適用し、時計の既定供給元（main / bot / discord）とテストでは許可する。
+      - path-except: (^|/)internal/(attendance|ui|postgres)/
+        linters:
+          - forbidigo
+        text: 時刻は境界から注入して単一スナップショットを保つ
+      - path: _test\.go$
+        linters:
+          - forbidigo
+        text: 時刻は境界から注入して単一スナップショットを保つ
+
   settings:
     depguard:
       rules:
@@ -73,11 +85,77 @@ linters:
               desc: math/rand/v2 を使う
             - pkg: github.com/pkg/errors
               desc: 標準の errors と fmt.Errorf の %w を使う
+        # パッケージ依存境界の根拠は docs/architecture.md を参照。
+        attendance_pure:
+          files:
+            - "**/internal/attendance/*.go"
+            - "!**/internal/attendance/*_test.go"
+          deny:
+            - pkg: momo-summit
+              desc: internal/attendance は純粋ドメインのため他内部パッケージを import しない
+            - pkg: github.com
+              desc: internal/attendance は標準ライブラリのみを使う
+            - pkg: golang.org
+              desc: internal/attendance は標準ライブラリのみを使う
+        config_isolated:
+          files:
+            - "**/internal/config/*.go"
+            - "!**/internal/config/*_test.go"
+          deny:
+            - pkg: momo-summit/internal
+              desc: internal/config は他の internal パッケージを import しない
+        discord_isolated:
+          files:
+            - "**/internal/discord/*.go"
+            - "!**/internal/discord/*_test.go"
+          deny:
+            - pkg: momo-summit/internal
+              desc: internal/discord は他の internal パッケージを import しない
+        postgres_boundary:
+          files:
+            - "**/internal/postgres/*.go"
+            - "!**/internal/postgres/*_test.go"
+          deny:
+            - pkg: momo-summit/internal/discord
+              desc: internal/postgres は Discord に依存しない（Tx 中 Discord I/O 禁止）
+            - pkg: momo-summit/internal/ui
+              desc: internal/postgres は UI に依存しない
+            - pkg: momo-summit/internal/bot
+              desc: internal/postgres は bot に依存しない
+            - pkg: momo-summit/internal/config
+              desc: internal/postgres は config に依存しない（Options で受ける）
+        ui_boundary:
+          files:
+            - "**/internal/ui/*.go"
+            - "!**/internal/ui/*_test.go"
+          deny:
+            - pkg: momo-summit/internal/postgres
+              desc: internal/ui は純粋表現層のため postgres に依存しない
+            - pkg: momo-summit/internal/bot
+              desc: internal/ui は bot に依存しない
+            - pkg: momo-summit/internal/config
+              desc: internal/ui は config に依存しない
+        bot_boundary:
+          files:
+            - "**/internal/bot/*.go"
+            - "!**/internal/bot/*_test.go"
+          deny:
+            - pkg: momo-summit/internal/postgres
+              desc: internal/bot は postgres を直接 import せず ports 経由で受ける
+            - pkg: momo-summit/internal/config
+              desc: internal/bot は config を直接 import せず Options 経由で受ける
 
     forbidigo:
       forbid:
         - pattern: ^(fmt\.Print(f|ln)?|print|println)$
           msg: stdout は JSON のログだけにする。log/slog を使う
+        # 時刻・Transaction Pooler 制約の根拠は docs/architecture.md を参照。
+        - pattern: ^time\.(Local|LoadLocation)$
+          msg: 業務時刻は明示的な attendance.JST（time.FixedZone）を使う
+        - pattern: ^(database/)?sql\.(DB|Tx|Conn)\.Prepare(Context)?$
+          msg: Neon PgBouncer Transaction Pooler のため名前付き prepared statement は使わない
+        - pattern: ^time\.Now$
+          msg: 時刻は境界から注入して単一スナップショットを保つ
       analyze-types: true
 
     govet:
