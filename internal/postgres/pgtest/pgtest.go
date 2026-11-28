@@ -51,9 +51,19 @@ TRUNCATE public.members, public.sessions, public.weekly_ask_schedules, public.re
 RESTART IDENTITY CASCADE`
 )
 
+type templateKey struct {
+	adminURL  string
+	momoDBDir string
+}
+
+type migration struct {
+	tag string
+	sql string
+}
+
 var (
 	templateMu    sync.Mutex
-	templateNames = map[string]string{}
+	templateNames = map[templateKey]string{}
 )
 
 // NewDatabase creates a database holding the momo-db schema with empty bot
@@ -72,6 +82,15 @@ func NewDatabase(tb testing.TB) string {
 		tb.Fatalf("%s must be the absolute path of a momo-db checkout when %s is set", EnvMomoDBDir, EnvAdminURL)
 	}
 
+	name, err := randomDBName("momo_summit_test_")
+	if err != nil {
+		tb.Fatalf("random database name: %v", err)
+	}
+	dbURL, err := replaceDatabase(adminURL, name)
+	if err != nil {
+		tb.Fatal(err)
+	}
+
 	template, err := ensureTemplate(tb.Context(), adminURL, momoDBDir)
 	if err != nil {
 		tb.Fatalf("prepare momo-db template database: %v", err)
@@ -82,14 +101,13 @@ func NewDatabase(tb testing.TB) string {
 	admin := openDB(tb, adminURL)
 	defer func() { _ = admin.Close() }()
 
-	name := "momo_summit_test_" + randomHex(tb)
 	quoted := pgx.Identifier{name}.Sanitize()
 	// Both names are generated hex identifiers quoted by pgx.Identifier.
 	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+quoted+" TEMPLATE "+pgx.Identifier{template}.Sanitize()); err != nil { //nolint:gosec // generated, quoted identifiers
 		tb.Fatalf("create test database: %v", err)
 	}
 	tb.Cleanup(func() {
-		dropCtx, dropCancel := context.WithTimeout(context.WithoutCancel(ctx), setupTimeout)
+		dropCtx, dropCancel := context.WithTimeout(context.WithoutCancel(tb.Context()), setupTimeout)
 		defer dropCancel()
 		dropAdmin := openDB(tb, adminURL)
 		defer func() { _ = dropAdmin.Close() }()
@@ -100,7 +118,7 @@ func NewDatabase(tb testing.TB) string {
 	if _, err := admin.ExecContext(ctx, "ALTER DATABASE "+quoted+" SET timezone TO '"+SessionTimeZone+"'"); err != nil {
 		tb.Fatalf("set test database timezone: %v", err)
 	}
-	return withDatabase(tb, adminURL, name)
+	return dbURL
 }
 
 // Open opens a database/sql handle to dbURL that is closed when the test ends.
@@ -117,7 +135,8 @@ func Open(tb testing.TB, dbURL string) *sql.DB {
 func ensureTemplate(ctx context.Context, adminURL, momoDBDir string) (string, error) {
 	templateMu.Lock()
 	defer templateMu.Unlock()
-	if name, ok := templateNames[momoDBDir]; ok {
+	key := templateKey{adminURL: adminURL, momoDBDir: momoDBDir}
+	if name, ok := templateNames[key]; ok {
 		return name, nil
 	}
 
@@ -125,26 +144,33 @@ func ensureTemplate(ctx context.Context, adminURL, momoDBDir string) (string, er
 	if err != nil {
 		return "", err
 	}
+	name := templateName(migrations)
+
+	buildCtx, cancel := context.WithTimeout(ctx, templateTimeout)
+	defer cancel()
+	if err := buildTemplate(buildCtx, adminURL, name, migrations); err != nil {
+		return "", err
+	}
+	templateNames[key] = name
+	return name, nil
+}
+
+func templateName(migrations []migration) string {
 	sum := sha256.New()
 	sum.Write([]byte(clearSeedSQL))
 	for _, m := range migrations {
-		sum.Write([]byte(m))
+		sum.Write([]byte{0})
+		sum.Write([]byte(m.tag))
+		sum.Write([]byte{0})
+		sum.Write([]byte(m.sql))
 	}
-	name := "momo_summit_template_" + hex.EncodeToString(sum.Sum(nil))[:16]
-
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), templateTimeout)
-	defer cancel()
-	if err := buildTemplate(ctx, adminURL, name, migrations); err != nil {
-		return "", err
-	}
-	templateNames[momoDBDir] = name
-	return name, nil
+	return "momo_summit_template_" + hex.EncodeToString(sum.Sum(nil))[:16]
 }
 
 // buildTemplate applies the migrations to a scratch database and renames it
 // to name, so a template is either complete or absent. Parallel test processes
 // may race; the loser of the rename drops its scratch copy.
-func buildTemplate(ctx context.Context, adminURL, name string, migrations []string) error {
+func buildTemplate(ctx context.Context, adminURL, name string, migrations []migration) error {
 	admin, err := sql.Open("pgx", adminURL)
 	if err != nil {
 		return fmt.Errorf("open admin database: %w", err)
@@ -159,26 +185,28 @@ func buildTemplate(ctx context.Context, adminURL, name string, migrations []stri
 		return nil
 	}
 
-	scratchBytes := make([]byte, 8)
-	if _, err := rand.Read(scratchBytes); err != nil {
+	scratchName, err := randomDBName("momo_summit_scratch_")
+	if err != nil {
 		return fmt.Errorf("random scratch name: %w", err)
 	}
-	scratchName := "momo_summit_scratch_" + hex.EncodeToString(scratchBytes)
+	scratchURL, err := replaceDatabase(adminURL, scratchName)
+	if err != nil {
+		return err
+	}
 	scratch := pgx.Identifier{scratchName}.Sanitize()
 	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+scratch); err != nil {
 		return fmt.Errorf("create scratch database: %w", err)
 	}
-	dropScratch := func() {
-		_, _ = admin.ExecContext(context.WithoutCancel(ctx), "DROP DATABASE IF EXISTS "+scratch+" WITH (FORCE)")
-	}
+	published := false
+	defer func() {
+		if !published {
+			dropCtx, dropCancel := context.WithTimeout(context.WithoutCancel(ctx), setupTimeout)
+			defer dropCancel()
+			_, _ = admin.ExecContext(dropCtx, "DROP DATABASE IF EXISTS "+scratch+" WITH (FORCE)")
+		}
+	}()
 
-	scratchURL, err := replaceDatabase(adminURL, scratchName)
-	if err != nil {
-		dropScratch()
-		return err
-	}
 	if err := applyMigrations(ctx, scratchURL, migrations); err != nil {
-		dropScratch()
 		return err
 	}
 
@@ -186,17 +214,16 @@ func buildTemplate(ctx context.Context, adminURL, name string, migrations []stri
 	// A concurrent rename reports duplicate_database, or unique_violation on
 	// the catalog when both renames run at the same time.
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.Code == "42P04" || pgErr.Code == "23505") {
-		dropScratch()
 		return nil
 	}
 	if err != nil {
-		dropScratch()
 		return fmt.Errorf("publish template: %w", err)
 	}
+	published = true
 	return nil
 }
 
-func applyMigrations(ctx context.Context, dbURL string, migrations []string) error {
+func applyMigrations(ctx context.Context, dbURL string, migrations []migration) error {
 	db, err := sql.Open("pgx", dbURL)
 	if err != nil {
 		return fmt.Errorf("open scratch database: %w", err)
@@ -204,9 +231,9 @@ func applyMigrations(ctx context.Context, dbURL string, migrations []string) err
 	defer func() { _ = db.Close() }()
 	// Without arguments pgx sends each script with the simple protocol, which
 	// runs it as one implicit transaction like the momo-db migrator does.
-	for i, m := range migrations {
-		if _, err := db.ExecContext(ctx, m); err != nil {
-			return fmt.Errorf("apply momo-db migration %04d: %w", i, err)
+	for _, m := range migrations {
+		if _, err := db.ExecContext(ctx, m.sql); err != nil {
+			return fmt.Errorf("apply momo-db migration %s: %w", m.tag, err)
 		}
 	}
 	if _, err := db.ExecContext(ctx, clearSeedSQL); err != nil {
@@ -217,7 +244,7 @@ func applyMigrations(ctx context.Context, dbURL string, migrations []string) err
 
 // readMigrations returns the momo-db migration scripts in the order recorded
 // by drizzle/meta/_journal.json.
-func readMigrations(momoDBDir string) ([]string, error) {
+func readMigrations(momoDBDir string) ([]migration, error) {
 	// Reads stay inside the checkout's drizzle directory.
 	drizzle, err := os.OpenRoot(filepath.Join(momoDBDir, "drizzle"))
 	if err != nil {
@@ -239,13 +266,13 @@ func readMigrations(momoDBDir string) ([]string, error) {
 	if len(journal.Entries) == 0 {
 		return nil, errors.New("momo-db migration journal has no entries")
 	}
-	out := make([]string, 0, len(journal.Entries))
+	out := make([]migration, 0, len(journal.Entries))
 	for _, e := range journal.Entries {
 		script, err := drizzle.ReadFile(e.Tag + ".sql")
 		if err != nil {
 			return nil, fmt.Errorf("read momo-db migration %s: %w", e.Tag, err)
 		}
-		out = append(out, string(script))
+		out = append(out, migration{tag: e.Tag, sql: string(script)})
 	}
 	return out, nil
 }
@@ -268,20 +295,10 @@ func replaceDatabase(adminURL, name string) (string, error) {
 	return u.String(), nil
 }
 
-func withDatabase(tb testing.TB, adminURL, name string) string {
-	tb.Helper()
-	dbURL, err := replaceDatabase(adminURL, name)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	return dbURL
-}
-
-func randomHex(tb testing.TB) string {
-	tb.Helper()
+func randomDBName(prefix string) (string, error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
-		tb.Fatalf("random database name: %v", err)
+		return "", err
 	}
-	return hex.EncodeToString(b)
+	return prefix + hex.EncodeToString(b), nil
 }

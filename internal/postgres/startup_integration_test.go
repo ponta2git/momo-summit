@@ -3,6 +3,7 @@ package postgres
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -121,22 +122,21 @@ func TestRecoverStartupRequeuesRecentFailedAttendanceNotifications(t *testing.T)
 	store, db := newIntegrationStore(t)
 	now := time.Date(2026, time.November, 27, 7, 0, 0, 0, attendance.JST)
 	window := attendance.StartupFailedRecoveryWindow
-	lastErr := "http_500"
 	closed := string(attendance.NotificationCancelSessionClosed)
 
 	requeued := []notificationFixture{
-		{id: "n-recent", family: "attendance", status: "FAILED", attemptCount: 10, lastError: &lastErr, createdAt: now.Add(-time.Hour)},
-		{id: "n-boundary", family: "attendance", status: "FAILED", attemptCount: 3, retryCycle: 2, lastError: &lastErr, createdAt: now.Add(-window)},
+		{id: "n-recent", family: "attendance", status: "FAILED", attemptCount: 10, lastError: "http_500", createdAt: now.Add(-time.Hour)},
+		{id: "n-boundary", family: "attendance", status: "FAILED", attemptCount: 3, retryCycle: 2, lastError: "http_500", createdAt: now.Add(-window)},
 	}
 	untouched := []notificationFixture{
-		{id: "n-old", family: "attendance", status: "FAILED", attemptCount: 10, lastError: &lastErr, createdAt: now.Add(-window - time.Microsecond)},
+		{id: "n-old", family: "attendance", status: "FAILED", attemptCount: 10, lastError: "http_500", createdAt: now.Add(-window - time.Microsecond)},
 		{id: "n-purged", family: "attendance", status: "FAILED", attemptCount: 10, purged: true, createdAt: now.Add(-time.Hour)},
-		{id: "n-cancelled", family: "attendance", status: "CANCELLED", cancelReason: &closed, createdAt: now.Add(-time.Hour)},
+		{id: "n-cancelled", family: "attendance", status: "CANCELLED", cancelReason: closed, createdAt: now.Add(-time.Hour)},
 		{id: "n-delivered", family: "attendance", status: "DELIVERED", attemptCount: 1, createdAt: now.Add(-time.Hour)},
-		{id: "n-pending", family: "attendance", status: "PENDING", attemptCount: 2, lastError: &lastErr, createdAt: now.Add(-time.Hour)},
-		{id: "n-result-failed", family: "result", status: "FAILED", attemptCount: 10, lastError: &lastErr, createdAt: now.Add(-time.Hour)},
+		{id: "n-pending", family: "attendance", status: "PENDING", attemptCount: 2, lastError: "http_500", createdAt: now.Add(-time.Hour)},
+		{id: "n-result-failed", family: "result", status: "FAILED", attemptCount: 10, lastError: "http_500", createdAt: now.Add(-time.Hour)},
 	}
-	for _, n := range append(append([]notificationFixture{}, requeued...), untouched...) {
+	for _, n := range slices.Concat(requeued, untouched) {
 		insertNotification(t, db, n)
 	}
 	before := snapshotNotifications(t, db)

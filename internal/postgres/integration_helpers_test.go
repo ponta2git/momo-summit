@@ -19,8 +19,8 @@ const (
 
 var testPayloadHash = strings.Repeat("a", 64)
 
-// newIntegrationStore returns a Store on a fresh schema-snapshot database and
-// a separate handle for arranging and inspecting rows.
+// newIntegrationStore returns a Store on a fresh momo-db database and a
+// separate handle for arranging and inspecting rows.
 func newIntegrationStore(t *testing.T) (*Store, *sql.DB) {
 	t.Helper()
 	dbURL := pgtest.NewDatabase(t)
@@ -62,10 +62,15 @@ func mustExec(t *testing.T, db *sql.DB, query string, args ...any) {
 // insertSession inserts a legacy-sourced session with the given status and candidate date.
 func insertSession(t *testing.T, db *sql.DB, status attendance.Status, candidateDate string, deadline time.Time) {
 	t.Helper()
+	d, err := attendance.ParseDate(candidateDate)
+	if err != nil {
+		t.Fatalf("parse candidate date %q: %v", candidateDate, err)
+	}
+	weekKey := attendance.WeekKeyFromTime(d.AtTime(attendance.AskHour, 0)).String()
 	mustExec(t, db, `
 INSERT INTO public.sessions (id, legacy_id, week_key, candidate_date_iso, status, channel_id, deadline_at, created_at, updated_at)
 VALUES ($1::uuid, $1::text, $2::text, $3::date, $4::text, $5::text, $6::timestamptz, $6::timestamptz, $6::timestamptz)`,
-		uuid.NewString(), "2026-W48", candidateDate, string(status), testChannelID, deadline)
+		uuid.NewString(), weekKey, d.String(), string(status), testChannelID, deadline)
 }
 
 type notificationFixture struct {
@@ -74,8 +79,8 @@ type notificationFixture struct {
 	status       string
 	attemptCount int
 	retryCycle   int
-	lastError    *string
-	cancelReason *string
+	lastError    string
+	cancelReason string
 	purged       bool
 	createdAt    time.Time
 }
@@ -86,21 +91,17 @@ func insertNotification(t *testing.T, db *sql.DB, n notificationFixture) {
 	if n.family == "result" {
 		kind = "ocr_completed"
 	}
-	var payload *string
-	if !n.purged {
-		p := testPayloadJSON
-		payload = &p
-	}
+	payload := sql.NullString{String: testPayloadJSON, Valid: !n.purged}
 	var terminalAt, purgedAt, claimExpiresAt *time.Time
-	var claimToken *string
+	var claimToken sql.NullString
 	switch n.status {
 	case "DELIVERED", "FAILED", "CANCELLED":
 		at := n.createdAt.Add(time.Minute)
 		terminalAt = &at
 	case "IN_FLIGHT":
-		token := uuid.NewString()
 		expires := n.createdAt.Add(time.Minute)
-		claimToken, claimExpiresAt = &token, &expires
+		claimToken = sql.NullString{String: uuid.NewString(), Valid: true}
+		claimExpiresAt = &expires
 	}
 	if n.purged {
 		at := n.createdAt.Add(2 * time.Minute)
@@ -115,6 +116,10 @@ VALUES ($1::text, $2::text, $3::text, $1::text, $4::jsonb, $5::text, $6::text, $
   $9::text, $10::text, $11::uuid, $12::timestamptz, $13::timestamptz,
   $14::timestamptz, $15::timestamptz, $13::timestamptz, $13::timestamptz)`,
 		n.id, n.family, kind, payload, testPayloadHash, n.status, n.attemptCount, n.retryCycle,
-		n.lastError, n.cancelReason, claimToken, claimExpiresAt, n.createdAt,
+		nullText(n.lastError), nullText(n.cancelReason), claimToken, claimExpiresAt, n.createdAt,
 		terminalAt, purgedAt)
+}
+
+func nullText(s string) sql.NullString {
+	return sql.NullString{String: s, Valid: s != ""}
 }
