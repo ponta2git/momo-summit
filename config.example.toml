@@ -1,0 +1,31 @@
+# momo-summit の設定例。値はすべて架空。
+#
+# 環境ごとに変わる、secret ではない値を書く。Bot の token と DB の接続文字列は
+# 書かない。実際の値を入れたファイルは private/config/ に置き、本文を環境変数
+# SUMMIT_CONFIG_TOML で渡す（docs/infrastructure.md の「設定の入力」）。
+#
+# Discord の ID は、17〜20 桁の数字を引用符で囲んだ文字列で書く。Discord の
+# 開発者モードを有効にして、対象を右クリック →「ID をコピー」で取得できる。
+
+[discord]
+# コマンドとボタンの操作を受け付けるサーバー。
+guild_id = "123456789012345678"
+# Bot が投稿する専用チャンネル。
+channel_id = "223456789012345678"
+
+# 出欠を取る固定メンバー。ちょうど 4 名で、user_id は重複させない。
+[[members]]
+user_id = "323456789012345678"
+display_name = "メンバーA"
+
+[[members]]
+user_id = "423456789012345678"
+display_name = "メンバーB"
+
+[[members]]
+user_id = "523456789012345678"
+display_name = "メンバーC"
+
+[[members]]
+user_id = "623456789012345678"
+display_name = "メンバーD"
