@@ -50,15 +50,15 @@ func (s *Store) RecoverStartup(ctx context.Context, roster attendance.Roster, no
 	err := s.inTx(ctx, op, func(txCtx context.Context, tx *sql.Tx) error {
 		renamed, err := execRowsAffected(txCtx, tx, queryRenameMembersSQL, userIDs, names)
 		if err != nil {
-			return classifyError(op, err)
+			return err
 		}
 		added, err := execRowsAffected(txCtx, tx, queryInsertMembersSQL, ids, userIDs, names, now)
 		if err != nil {
-			return classifyError(op, err)
+			return err
 		}
 		recovered, err := requeueRecentFailed(txCtx, tx, now)
 		if err != nil {
-			return classifyError(op, err)
+			return err
 		}
 		out = attendance.StartupRecovery{
 			MembersAdded:         added,

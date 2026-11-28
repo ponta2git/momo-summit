@@ -10,7 +10,7 @@ import (
 )
 
 // All SQL touching public.discord_notifications lives exclusively in this file
-// (plus the startup cutover check in schema.go) and hardcodes family = 'attendance'.
+// (plus the startup cutover check in cutover.go) and hardcodes family = 'attendance'.
 const (
 	queryPeekHeadPendingSQL = `
 SELECT id, dedupe_key, payload::text, next_attempt_at, attempt_count, max_attempts, created_at
@@ -93,16 +93,14 @@ func (s *Store) FailDelivery(_ context.Context, _ time.Time, _ attendance.Delive
 // to CANCELLED (reminder_expired) without sending.
 func (s *Store) CancelExpiredNotification(ctx context.Context, now time.Time, id string) error {
 	return s.inTx(ctx, "cancel_expired_notification", func(txCtx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(
+		_, err := tx.ExecContext(
 			txCtx,
 			queryCancelExpiredNotificationSQL,
 			id,
 			now,
 			string(attendance.NotificationCancelReminderExpired),
-		); err != nil {
-			return classifyError("cancel_expired_notification", err)
-		}
-		return nil
+		)
+		return err
 	})
 }
 

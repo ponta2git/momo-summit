@@ -139,7 +139,7 @@ attendance ──► (stdlib ONLY)
   - ISO 週キー（`attendance.WeekKey`）は符号なし ASCII 数字 4 桁＋2 桁（`YYYY-Www`）で実在する ISO 週のみ受理する。
   - `jsonb` 引数は `QueryExecModeExec` での `bytea` 誤送信を防ぐため `string` + `$n::jsonb` で渡す。
 - **出欠専用 outbox の構造的隔離**:
-  - `discord_notifications` への SQL は `internal/postgres/outbox.go`（および起動時切替検査の `schema.go`）に限定し、API に family 引数を持たせず全 SQL に `family = 'attendance'` を固定する。
+  - `discord_notifications` への SQL は `internal/postgres/outbox.go`（および起動時切替検査の `cutover.go`）に限定し、API に family 引数を持たせず全 SQL に `family = 'attendance'` を固定する。
   - `payload` は表示名・描画済み文面を含まない最小 JSON とし、Session 単位の通知取消は `attendance.SessionNoticeKinds()` から生成した既知 `dedupe_key` 配列の完全一致（`= ANY`）で行う。
   - `internal/postgres/sql_guard_test.go` が `internal/postgres` の SQL 文字列に対して禁止構文（文頭非 LOCAL `SET`、`LISTEN`/`NOTIFY`/`PREPARE`/`pg_advisory`/SQL 時刻関数）と `'attendance'` の記載漏れを静的検査する。`result` 行への非干渉は実 PostgreSQL 統合テストで最終検証する。
 
