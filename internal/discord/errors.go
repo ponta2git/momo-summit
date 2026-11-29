@@ -18,9 +18,6 @@ import (
 // non-reconnectable Gateway close error.
 var ErrPrecondition = errors.New("discord precondition failed")
 
-// ErrNotImplemented marks an architecture skeleton method awaiting feature implementation.
-var ErrNotImplemented = errors.New("discord method not yet implemented")
-
 // ErrorKind classifies sanitized Discord adapter errors.
 type ErrorKind string
 
