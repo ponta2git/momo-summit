@@ -76,7 +76,9 @@ func (b *Bot) Run(signalCtx context.Context) error {
 	}
 
 	// Seed startup render targets (latest session + parent if present).
-	if targets, err := b.reads.LoadStartupRenderTargets(workCtx); err == nil {
+	if targets, err := b.reads.LoadStartupRenderTargets(workCtx); err != nil {
+		b.log.WarnContext(workCtx, "startup render targets unavailable", slog.Any("error", err))
+	} else {
 		for _, id := range targets {
 			b.rend.MarkDirty(id)
 		}

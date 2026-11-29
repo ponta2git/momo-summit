@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"time"
 
@@ -39,6 +40,8 @@ type ReadStore interface {
 	LoadStatusSnapshot(ctx context.Context, week attendance.WeekKey) (attendance.StatusSnapshot, error)
 	LoadSessionView(ctx context.Context, id attendance.SessionID) (attendance.SessionView, bool, error)
 	LoadStartupRenderTargets(ctx context.Context) ([]attendance.SessionID, error)
+	// Stats reports connection pool statistics without querying the DB.
+	Stats() sql.DBStats
 }
 
 // EngineStore defines the coarse-grained atomic DB operations owned by the write engine.

@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"log/slog"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -71,11 +72,20 @@ func (r *router) handleComponent(workCtx context.Context, _ <-chan struct{}, in 
 		return
 	}
 
-	if !r.passEntryValidation(in) {
+	if reason, ok := r.checkEntry(in); !ok {
+		r.reject(workCtx, in, reason, r.sendFollowup)
 		return
 	}
-	if _, err := ui.ParseCustomID(in.CustomID); err != nil {
+	id, err := ui.ParseCustomID(in.CustomID)
+	if err != nil {
+		r.reject(workCtx, in, ui.RejectInvalidButton, r.sendFollowup)
 		return
+	}
+
+	switch id.Kind {
+	case ui.CustomActionAsk, ui.CustomActionAskAbsent, ui.CustomActionCancel, ui.CustomActionCancelWeek:
+		// No button is handled yet; refuse without side effects.
+		r.reject(workCtx, in, ui.RejectUnavailable, r.sendFollowup)
 	}
 }
 
@@ -98,17 +108,83 @@ func (r *router) handleCommand(workCtx context.Context, _ <-chan struct{}, in di
 		return
 	}
 
-	if !r.passEntryValidation(in) {
+	if reason, ok := r.checkEntry(in); !ok {
+		r.reject(workCtx, in, reason, r.editReply)
 		return
+	}
+	cmd, ok := ui.ParseCommand(in.CommandName)
+	if !ok {
+		r.reject(workCtx, in, ui.RejectUnknownCommand, r.editReply)
+		return
+	}
+
+	switch cmd {
+	case ui.CommandStatus:
+		r.handleStatus(workCtx, in)
+	case ui.CommandAsk, ui.CommandCancel, ui.CommandCancelWeek:
+		// Not handled yet; refuse without side effects.
+		r.reject(workCtx, in, ui.RejectUnavailable, r.editReply)
 	}
 }
 
-func (r *router) passEntryValidation(in discord.Interaction) bool {
-	if in.GuildID != r.opts.GuildID || in.ChannelID != r.opts.ChannelID {
-		return false
+// checkEntry validates, cheapest first and without touching the DB, that the
+// interaction comes from the configured guild and channel and from one of the
+// fixed members. The actor is always the user ID Discord authenticated.
+func (r *router) checkEntry(in discord.Interaction) (ui.RejectReason, bool) {
+	switch {
+	case in.GuildID != r.opts.GuildID:
+		return ui.RejectWrongGuild, false
+	case in.ChannelID != r.opts.ChannelID:
+		return ui.RejectWrongChannel, false
 	}
-	_, ok := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID))
-	return ok
+	if _, ok := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID)); !ok {
+		return ui.RejectNotMember, false
+	}
+	return "", true
+}
+
+// reject answers only the caller through respond; a refusal is a normal
+// outcome, not an error.
+func (r *router) reject(
+	workCtx context.Context,
+	in discord.Interaction,
+	reason ui.RejectReason,
+	respond func(context.Context, discord.Interaction, discord.Message),
+) {
+	r.log.InfoContext(workCtx, "interaction rejected", slog.Any("interaction", in), slog.String("reason", string(reason)))
+	respond(workCtx, in, ui.RejectMessage(reason))
+}
+
+// handleStatus answers /status from one read-only snapshot taken at a single now.
+func (r *router) handleStatus(workCtx context.Context, in discord.Interaction) {
+	now := r.opts.Clock().In(attendance.JST).Truncate(time.Microsecond)
+	snap, err := r.reads.LoadStatusSnapshot(workCtx, attendance.WeekKeyFromTime(now))
+	if err != nil {
+		r.log.WarnContext(workCtx, "status snapshot failed", slog.Any("interaction", in), slog.Any("error", err))
+		r.editReply(workCtx, in, ui.ReadFailedMessage())
+		return
+	}
+	r.logHealth(workCtx, in)
+	r.editReply(workCtx, in, ui.RenderStatus(now, snap, r.opts.Roster))
+}
+
+// logHealth records process health when /status is served, so that it is
+// observed without querying the DB for monitoring.
+func (r *router) logHealth(workCtx context.Context, in discord.Interaction) {
+	failures, lastSuccess := r.engine.Health()
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	db := r.reads.Stats()
+	memberNo, _ := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID))
+	r.log.InfoContext(workCtx, "status served",
+		slog.Int("member_no", memberNo),
+		slog.Int64("engine_consecutive_failures", failures),
+		slog.Time("engine_last_success", lastSuccess),
+		slog.Uint64("heap_alloc_bytes", mem.HeapAlloc),
+		slog.Int("db_open_connections", db.OpenConnections),
+		slog.Int("db_in_use", db.InUse),
+		slog.Int64("db_wait_count", db.WaitCount),
+	)
 }
 
 // waitCommandReply waits for an already-enqueued command result without
@@ -143,5 +219,13 @@ func (r *router) sendFollowup(workCtx context.Context, in discord.Interaction, m
 	defer cancel()
 	if err := r.dc.FollowupEphemeral(ctx, in, msg); err != nil {
 		r.log.WarnContext(workCtx, "ephemeral followup failed", slog.Any("interaction", in), slog.Any("error", err))
+	}
+}
+
+func (r *router) editReply(workCtx context.Context, in discord.Interaction, msg discord.Message) {
+	ctx, cancel := context.WithTimeout(workCtx, r.opts.DiscordSendTimeout)
+	defer cancel()
+	if err := r.dc.EditReply(ctx, in, msg); err != nil {
+		r.log.WarnContext(workCtx, "deferred reply edit failed", slog.Any("interaction", in), slog.Any("error", err))
 	}
 }
