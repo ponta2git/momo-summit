@@ -6,7 +6,7 @@
 
 - **本書が正本とするもの**: 設計原則、パッケージ責務と依存グラフ（DAG）、並行制御・共有 DB・Discord・起動/停止の不変条件、終了コード、設定分離とチューニングの制約条件、採用ライブラリの選定根拠と却下した代替案。
 - **他の正本へ委ねるもの**:
-  - 業務仕様: [requirements.md](./requirements.md) / 外部契約: [contracts.md](./contracts.md) / 基盤条件: [infrastructure.md](./infrastructure.md) / 開発手順: [development.md](./development.md) / 運用手順: [operations.md](./operations.md)
+  - 業務仕様: [requirements.md](./requirements.md) / 外部契約: [contracts.md](./contracts.md) / 基盤条件: [infrastructure.md](./infrastructure.md) / テスト設計: [testing.md](./testing.md) / 開発手順: [development.md](./development.md) / 運用手順: [operations.md](./operations.md)
   - 現行の型・関数・ファイル構成: [main.go](../main.go) および `internal/` のソースコード
   - チューニング既定値: [internal/config/tuning.go](../internal/config/tuning.go)
   - 依存ライブラリの版: [go.mod](../go.mod) / 静的検査規則: [.golangci.yml](../.golangci.yml)
@@ -199,7 +199,7 @@ Interaction の受付順・検証順は [contracts.md](./contracts.md#interactio
 | **純粋単体テスト** | DB・Discord・`private/` 不要 | 境界時刻・出欠判定、設定とエラー分類、文面・ボタン ID の外部契約。パッケージの入出力から結果を検証する。 |
 | **静的検査・イメージ検査** | CI `Verify`（[development.md](./development.md)・[operations.md](./operations.md)） | SQL と fuzz コーパスのガード、`go mod tidy`・`go fix`・`golangci-lint`（依存境界・`Prepare*` 禁止を含む）・最終 image の Trivy 検査 |
 
-入力の選び方は各層で決める。たとえば締切時刻の境界は単体の表で、タイマ再実行時の履歴と通知の件数は実 DB で検証する。代表例、全列挙、固定シード生成、Go 標準 fuzz の選択基準は[テストアーキテクチャ](./testing.md)、実行コマンドは[開発手順](./development.md#テストの選び方と実行)を参照する。
+入力の選び方は各層で決める。たとえば締切時刻の境界は単体の表で、タイマ再実行時の履歴と通知の件数は実 DB で検証する。代表例、全列挙、固定シード生成、Go 標準 fuzz の選択基準は [testing.md](./testing.md)、実行コマンドは [development.md](./development.md#テストの実行と反例再現) を参照する。
 
 ---
 

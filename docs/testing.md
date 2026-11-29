@@ -91,7 +91,7 @@
 | **`internal/discord`** | 入口変換・独立 ack・`AllowedMentions` 強制・SDK ログ許可リスト・close 分類 | インメモリ HTTP テスト・TDT・秘匿カナリア検証（送信 JSON の `"parse":[]` と固定 4 名許可リストを確認）。 |
 | **`internal/bot`** | 単一書込み直列化・送信確定保護・再描画集約・停止ドレイン・入口検証順 | テスト用実装と `testing/synctest` / 同期チャネルによる決定的並行テスト、および実 DB＋テスト用 Discord の結合・再起動通し試験。 |
 | **`internal/postgres` / `main`** | SQL 契約・原子性・競合・起動前切替残存チェック | `go/ast` による [SQL ガードテスト](../internal/postgres/sql_guard_test.go)（`'attendance'` 固定・PgBouncer / 時刻関数禁止）＋実 PostgreSQL 18 統合テスト（一意制約、行ロック・条件付き `UPDATE`、非 JST TZ 往復、`family = 'result'` 非干渉）。 |
-| **リポジトリ横断** | 回帰コーパスの整合性 | `go/ast` による **孤立 `testdata/fuzz` ガードテスト**（全 `<pkg>/testdata/fuzz/<FuncName>/` に対応する `func <FuncName>(*testing.F)` の存在を通常の `go test ./...` 内で検査。引数型の不一致は Go 本体が検査）。 |
+| **リポジトリ横断** | 回帰コーパスの整合性 | `go/ast` による [孤立 `testdata/fuzz` ガードテスト](../fuzz_corpus_test.go)（全 `<pkg>/testdata/fuzz/<FuncName>/` に対応する `func <FuncName>(*testing.F)` の存在を通常の `go test ./...` 内で検査。引数型の不一致は Go 本体が検査）。 |
 
 ---
 

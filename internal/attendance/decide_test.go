@@ -88,27 +88,28 @@ func TestStartSlotExhaustive(t *testing.T) {
 	t.Parallel()
 
 	roster := fourMembers()
+	orderedSlots := [...]attendance.Slot{"22:00", "22:30", "23:00", "23:30"}
 	states := [...]struct {
-		choice        attendance.Choice
-		availableFrom attendance.Slot
+		choice  attendance.Choice
+		minSlot int // -1 when unavailable; 0..3 correspond to orderedSlots
 	}{
-		{}, // No persisted response.
-		{choice: attendance.ChoiceAbsent},
-		{attendance.ChoiceT2200, "22:00"},
-		{attendance.ChoiceT2230, "22:30"},
-		{attendance.ChoiceT2300, "23:00"},
-		{attendance.ChoiceT2330, "23:30"},
+		{minSlot: -1}, // No persisted response.
+		{choice: attendance.ChoiceAbsent, minSlot: -1},
+		{choice: attendance.ChoiceT2200, minSlot: 0},
+		{choice: attendance.ChoiceT2230, minSlot: 1},
+		{choice: attendance.ChoiceT2300, minSlot: 2},
+		{choice: attendance.ChoiceT2330, minSlot: 3},
 	}
 	const n = len(states)
 	for combination := range n * n * n * n {
 		var choices [4]attendance.Choice
-		var availableFrom [4]attendance.Slot
-		responses := make([]attendance.Response, 0, len(choices)+1)
+		var minSlots [4]int
+		responses := make([]attendance.Response, 0, len(choices))
 		code := combination
 		for i, member := range roster.Members {
 			state := states[code%n]
 			code /= n
-			choices[i], availableFrom[i] = state.choice, state.availableFrom
+			choices[i], minSlots[i] = state.choice, state.minSlot
 			if state.choice != "" {
 				responses = append(responses, attendance.Response{MemberID: member.UserID, Choice: state.choice})
 			}
@@ -116,9 +117,9 @@ func TestStartSlotExhaustive(t *testing.T) {
 
 		// Try each candidate in chronological order until all four can attend.
 		var want attendance.Slot
-		for _, candidate := range [...]attendance.Slot{"22:00", "22:30", "23:00", "23:30"} {
-			if !slices.ContainsFunc(availableFrom[:], func(from attendance.Slot) bool {
-				return from == "" || from > candidate
+		for slotIdx, candidate := range orderedSlots {
+			if !slices.ContainsFunc(minSlots[:], func(m int) bool {
+				return m < 0 || m > slotIdx
 			}) {
 				want = candidate
 				break
@@ -127,10 +128,16 @@ func TestStartSlotExhaustive(t *testing.T) {
 		if got, ok := attendance.StartSlot(roster, responses); got != want || ok != (want != "") {
 			t.Fatalf("choices %q: got (%q, %t), want (%q, %t)", choices, got, ok, want, want != "")
 		}
-		slices.Reverse(responses)
-		responses = append(responses, attendance.Response{MemberID: "9", Choice: attendance.ChoiceT2330})
-		if got, ok := attendance.StartSlot(roster, responses); got != want || ok != (want != "") {
-			t.Fatalf("choices %q, reversed with outsider: got (%q, %t), want (%q, %t)", choices, got, ok, want, want != "")
+
+		// Reordering and surrounding outsider rows (absent or latest slot) must not affect the result.
+		withOutsiders := make([]attendance.Response, 0, len(responses)+2)
+		withOutsiders = append(withOutsiders, attendance.Response{MemberID: "8", Choice: attendance.ChoiceAbsent})
+		for _, response := range slices.Backward(responses) {
+			withOutsiders = append(withOutsiders, response)
+		}
+		withOutsiders = append(withOutsiders, attendance.Response{MemberID: "9", Choice: attendance.ChoiceT2330})
+		if got, ok := attendance.StartSlot(roster, withOutsiders); got != want || ok != (want != "") {
+			t.Fatalf("choices %q, reversed with outsiders: got (%q, %t), want (%q, %t)", choices, got, ok, want, want != "")
 		}
 	}
 }

@@ -40,11 +40,16 @@ func customIDContract(tb testing.TB) []customIDCase {
 
 var rejectedCustomIDs = []string{
 	"",
+	"unknown:" + sessionID + ":confirm",
 	"ask:not-a-uuid:t2200",
 	"ask:" + sessionID + ":t2100",
+	"ask:" + sessionID + ":T2200",
+	"ask:" + sessionID + ":t2200:",
 	"ask:11111111222243338444555555555555:t2200",
+	"ask:11111111-2222-4333-8444-55555555555A:t2200",
 	"ask_absent:" + sessionID + ":yes",
 	"cancel:" + sessionID + ":confirm:extra",
+	"cancel_week:2026-W17:confirm",
 	"cancel_week:2025-W53:" + weekNonce + ":confirm",
 	"cancel_week:2026-W17:not-uuid:confirm",
 }
