@@ -157,7 +157,7 @@ attendance ──► (stdlib ONLY)
 起動前の前提検証と一時障害バックオフは `main` が担い、検証・回復済みのアダプタを `bot.Run` へ渡す。
 
 1. **初期化・設定検証（`main`）**: stdout JSON `log/slog`（`slog.SetDefault`）と `SIGTERM`/`SIGINT` 監視を用意し、`config.Load` と `Tuning.Validate` を実行する。Go ランタイムのメモリ上限が無制限相当（`debug.SetMemoryLimit(-1) == math.MaxInt64`）なら既定のソフト上限を適用する（有限値が設定済みならその値を尊重）。設定不備は **終了コード 3**。
-2. **DB の起動時復旧（`main`）**　切替期間中は旧版固有の残存状態を先に確認する。`RecoverStartup` でメンバーを非破壊同期し、作成 24 時間以内の未整理 `FAILED` 出欠通知を復帰させる。切替残存・DB の認証、接続先、権限の前提不備は **終了コード 4**、一時障害はプロセス内でバックオフして再試行する（signal 中断時は **終了コード 0**）。
+2. **DB の起動時復旧（`main`）**　切替期間中は旧版固有の残存状態を先に確認する。`RecoverStartup` でメンバーを非破壊同期し、作成 24 時間以内の未整理 `FAILED` 出欠通知を復帰させる。最新募集とその親の再描画対象もこの段階で読み取り、ランタイム起動時に renderer へ渡す。切替残存・DB の認証、接続先、権限の前提不備は **終了コード 4**、一時障害はプロセス内でバックオフして再試行する（signal 中断時は **終了コード 0**）。
 3. **Discord 事前確認・初回コマンド同期（`main`）**: `Preflight`（`GetGatewayBot` + `GetCurrentApplication`）で token と `SessionStartLimit` を確認し、残数が閾値以下ならリセットまでプロセス内待機する。続けて Gateway 接続前に 4 コマンドの初回同期を試行する。事前確認の 401 またはコマンド同期の 401・403・404 は **終了コード 5**。コマンド同期が一時障害なら `CommandSyncPending` として次フェーズへ進みバックグラウンドで再試行する。
 4. **ランタイム起動（`bot.Run`）**: `phaseStarting` のまま `renderer` と `engine` を Gateway より先に開始し（期限超過の締切判定・配送を Gateway 状態から独立させる）、専用 goroutine で `OpenGateway` を 1 回呼ぶ（`IntentGuilds` のみ、SDK 内蔵再接続、`IdentifyRateLimiter`、`WithCloseHandler`）。初回 `ProcessDue` と `EnsureWeeklyAsk` が完了した時点で業務受付中（`phaseReady`）へ遷移する（コマンド同期の一時障害や outbox バックオフ消化は待たない）。
 

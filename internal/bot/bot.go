@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"momo-summit/internal/attendance"
 	"momo-summit/internal/discord"
 	"momo-summit/internal/ui"
 )
@@ -15,7 +16,6 @@ import (
 // Bot coordinates the runtime lifecycle (renderer, single-writer engine,
 // Gateway connection, optional command sync retry, and 27-second graceful drain).
 type Bot struct {
-	reads  ReadStore
 	engine *engine
 	rend   *renderer
 	router *router
@@ -35,10 +35,9 @@ func New(store EngineStore, reads ReadStore, dc DiscordClient, opts Options) *Bo
 	}
 
 	b := &Bot{
-		reads: reads,
-		dc:    dc,
-		opts:  opts,
-		log:   opts.Logger.With(slog.String("component", "bot")),
+		dc:   dc,
+		opts: opts,
+		log:  opts.Logger.With(slog.String("component", "bot")),
 	}
 	b.phase.Store(int32(phaseStarting))
 	b.rend = newRenderer(reads, dc, opts)
@@ -49,7 +48,7 @@ func New(store EngineStore, reads ReadStore, dc DiscordClient, opts Options) *Bo
 
 // Run runs the bot until signalCtx is cancelled or a fatal Discord precondition
 // error (such as a non-reconnectable Gateway close code) triggers drain and exit.
-func (b *Bot) Run(signalCtx context.Context) error {
+func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.SessionID) error {
 	workCtx, cancelWork := context.WithCancel(context.WithoutCancel(signalCtx))
 	defer cancelWork()
 
@@ -75,13 +74,8 @@ func (b *Bot) Run(signalCtx context.Context) error {
 		triggerStop()
 	}
 
-	// Seed startup render targets (latest session + parent if present).
-	if targets, err := b.reads.LoadStartupRenderTargets(workCtx); err != nil {
-		b.log.WarnContext(workCtx, "startup render targets unavailable", slog.Any("error", err))
-	} else {
-		for _, id := range targets {
-			b.rend.MarkDirty(id)
-		}
+	for _, id := range startupTargets {
+		b.rend.MarkDirty(id)
 	}
 
 	var handlerWG sync.WaitGroup

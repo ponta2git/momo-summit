@@ -39,7 +39,6 @@ type Options struct {
 type ReadStore interface {
 	LoadStatusSnapshot(ctx context.Context, week attendance.WeekKey) (attendance.StatusSnapshot, error)
 	LoadSessionView(ctx context.Context, id attendance.SessionID) (attendance.SessionView, bool, error)
-	LoadStartupRenderTargets(ctx context.Context) ([]attendance.SessionID, error)
 	// Stats reports connection pool statistics without querying the DB.
 	Stats() sql.DBStats
 }
