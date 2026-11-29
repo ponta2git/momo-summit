@@ -99,13 +99,13 @@ Go 版が読み書きするテーブルは `members`、`sessions`、`weekly_ask_
 - **簡略化した outbox 契約**:
   - `momo-db` の既存 CHECK 制約に合わせ、`status` は `PENDING` → `DELIVERED` / `FAILED`（取消時は `CANCELLED`）のみを使う。単一プロセス・単一ワーカーのため `IN_FLIGHT`、`claim_token`、`claim_expires_at`、heartbeat は使わない（常に NULL）。
   - 出欠通知はすべて単発投稿のため `discord_notification_parts` と `discord_notification_attendance` への新規書込みは行わず、`part_count = 0`・`renderer_version = NULL` のままとする。
-  - 新規登録時は、`id`（既定値なしの text 主キー。同一 transaction で複数登録しても登録順が保たれる単調増加の識別子。例: 時刻＋連番または UUIDv7）、`dedupe_key`（Session 単位は `<sessionId>:<通知種別>`、週次停止は `<weekKey>:weekly_ask_disabled`）、送信に必要な最小 JSON の `payload`、Go 標準 SHA-256（64 桁小文字 16 進）の `payload_hash` を保存する。
+  - 新規登録時は、`id`（既定値なしの text 主キー。同一 transaction で複数登録しても登録順が保たれる単調増加の識別子。例: 時刻＋連番または UUIDv7）、`dedupe_key`（Session 単位は `<sessionId>:<通知種別>`、週次停止は `<weekKey>:weekly_ask_disabled`）、送信に必要な最小 JSON の `payload`、SHA-256（64 桁小文字 16 進）の `payload_hash` を保存する。
   - 終端状態（`DELIVERED` / `FAILED` / `CANCELLED`）へ更新するときは必ず `terminal_at = now` を同時に設定する（`DELIVERED` 時は `delivered_at = now` も設定）。
   - ワーカーは `family = 'attendance' AND status = 'PENDING'` の**先頭 1 件**（`created_at` 昇順、`id` 昇順）だけを対象とし、`next_attempt_at <= now` なら送信する。リマインド通知の配送直前にすでに `now >= 開始時刻` となっている場合は事後の冗長通知になるため送信せず、`status = 'CANCELLED'`（`cancel_reason = 'reminder_expired'`、`terminal_at = now`）へ終端化して次へ進む。初回送信を 1 回目と数え、一時失敗後の `attempt_count` がその行の `max_attempts`（DB 既定 10）に達したら `FAILED`（`terminal_at = now`）として次へ進み、それ未満なら指数バックオフで `next_attempt_at` を進めて追い越さずに待機する（金曜中止通知と土曜募集通知などの送信順序を守る）。恒久的な 4xx 応答（429 を除く）または payload 復号不能の場合は試行上限を待たず `FAILED`（`terminal_at = now`）にして次へ進む。
   - 送信成功時は `WHERE family = 'attendance' AND id = $1 AND status = 'PENDING'` の条件付き UPDATE で `DELIVERED` にする。募集メッセージの初回投稿であれば、`sessions.ask_message_id`（`WHERE ask_message_id IS NULL`）の保存と `DELIVERED` 更新を**同一 transaction** で確定する。
   - Discord と PostgreSQL の原子的 commit はできないため、送達結果が不明な場合は重複を許容して再試行する（通知 ID 由来の安定 `nonce` を補助に使えるが、exactly-once は保証しない）。
 - **単一ループと 1 本のタイマ**:
-  - 定期的なポーリングや外部 cron ライブラリは使わず、単一のイベントループと 1 本の `time.Timer` で駆動する。
+  - 定期的なポーリングや外部 cron ライブラリは使わず、次回処理時刻まで待機する単一のタイマ駆動ループで動かす。
   - 起動時、タイマ到達時、および Discord 操作の DB commit 後（起床通知）にループを 1 回回し、次の順で処理する。
     1. 期日に達した進行中 Session の処理（`ASKING` の締切判定、`DECIDED` のリマインド時刻到達時の `DECIDED → COMPLETED` + `HeldEvent` 作成 + 開始時刻未満ならリマインド通知の `PENDING` 登録）
     2. 金曜 08:00 以上 21:30 未満かつ当週の自動募集が未作成・未停止で進行中 Session がなければ、週次自動募集を作成（1 で古い進行中募集が終了した直後にも同じサイクルで取りこぼしなく作成する）

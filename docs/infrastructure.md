@@ -68,7 +68,7 @@ Fly は公開 service のない常時起動の app に、終了のたびに必�
 
 形式は TOML にした。文字列に引用符が必須で値の型を推測しないので、引用符を忘れた Discord ID は整数として読まれ、文字列の項目と型が合わずに読込が失敗する。コメントを書け、`[[members]]` は Go の struct の slice にそのまま対応する。
 
-Go の標準 library は TOML を読めないので、読込には `github.com/pelletier/go-toml/v2` を追加する。ほかの module に依存せず、未知の key を拒否でき、読込の error から行番号と key を取り出せる。
+Go の標準 library は TOML を読めないため、読込には `github.com/pelletier/go-toml/v2` を使う（ほかの module に依存せず、未知の key の拒否と行番号の特定ができる）。
 
 ## DB
 

@@ -2,30 +2,32 @@
 
 ## 参照文書（docs/）
 
-設計・実装・設定・運用の作業に入る前に、内容に対応する `docs/` 配下の正本文書を確認する（無関係な文書を毎回すべて読む必要はない）。仕様・契約・アーキテクチャ境界・運用手順に関わる変更では、該当する文書も同じ変更で更新する。
+作業に関係する文書だけ先に確認し、無関係な文書まで毎回読み込む必要はない。仕様・外部契約・アーキテクチャ境界・運用手順に関わる変更では、該当する文書も同じ変更で更新する。
 
-| 文書 | 正本として扱う内容 | 主に参照する場面 |
+| 文書 | 扱う内容 | 参照する場面 |
 |---|---|---|
-| [docs/requirements.md](docs/requirements.md) | 業務仕様・状態遷移・コマンド・メッセージ文面 | 機能実装・仕様確認・受入条件の判定 |
-| [docs/contracts.md](docs/contracts.md) | 時刻・Discord・共有 DB（`momo-db`）・outbox・スケジューラの外部契約 | DB / Discord / 時刻・排他・通知配送の実装と変更 |
-| [docs/architecture.md](docs/architecture.md) | パッケージ構成・依存境界・並行制御・ライフサイクル・設定分離・チューニング方針 | パッケージ追加・境界設計・エラー/停止制御・性能調整・依存選定 |
-| [docs/infrastructure.md](docs/infrastructure.md) | Fly.io / Neon 構成・設定入力・停止再起動・ログ・ビルド条件 | 環境変数・設定読込・Docker / Fly 設定・ログ設計 |
-| [docs/development.md](docs/development.md) | 整形・静的検査・`go fix`・ツール管理（[.golangci.yml](.golangci.yml)） | コード変更後の検証・linter 設定変更 |
-| [docs/operations.md](docs/operations.md) | ブランチ運用・承認配備・禁止時間帯・rollback・DB 復元・旧 `summit` 切替 | CI/CD 変更・リリース・本番操作の明示依頼時 |
+| [docs/requirements.md](docs/requirements.md) | 業務仕様・状態遷移・コマンド・メッセージ文面（正本） | 機能実装・仕様確認・受入条件の判定 |
+| [docs/contracts.md](docs/contracts.md) | 時刻・Discord・共有 DB（`momo-db`）・outbox・駆動順の外部契約（正本） | DB / Discord / 時刻・排他・通知配送の変更 |
+| [docs/infrastructure.md](docs/infrastructure.md) | Fly.io / Neon 構成・設定入力・停止再起動・ログ・ビルド条件（正本） | 環境変数・設定読込・Docker / Fly 設定・ログ設計 |
+| [docs/architecture.md](docs/architecture.md) | 設計原則・パッケージ依存境界・不変条件・採用判断（正本） | 境界設計・エラー/停止制御・性能調整・依存選定 |
+| [docs/development.md](docs/development.md) | 整形・静的検査・統合テスト・`go fix`・ツール管理（[.golangci.yml](.golangci.yml)） | コード変更後の検証・テスト実行・linter 調整 |
+| [docs/operations.md](docs/operations.md) | ブランチ運用・承認配備・禁止時間帯・rollback・DB 復元・旧 `summit` 切替（正本） | CI/CD 変更・リリース・本番操作の明示依頼時 |
+| [docs/implementation-plan.md](docs/implementation-plan.md) | 進捗状況・残マイルストーンの到達点と完了条件・対象外範囲（計画） | 次の実装単位の把握・スコープ確認・進捗更新 |
 
-## 要件と実装
+## 制約と設計裁量
 
-- 変更の要否と受入条件は、利用者の要求・要件から決める。旧 `summit` の挙動と明示された要件が食い違うときは、要件を優先する。
-- 要件を満たす単純で読みやすい実装を選ぶ。不具合は原因となる処理を直す。変更後は、期待する結果をテストや実行で確かめる。
-- Go のコードは [docs/development.md](docs/development.md) の手順で整形し、CI と同じ静的検査を通す。
-- ライブラリ・フレームワーク・SDK・API・CLI・クラウドサービスの仕様は Context7 で確認する。ライブラリ ID の指定がなければ `resolve-library-id` で特定し、`query-docs` に具体的な質問と既知のバージョンを渡す。
+- **厳守する制約**: 利用者の要求、[docs/requirements.md](docs/requirements.md) の業務仕様、[docs/contracts.md](docs/contracts.md) の外部契約、[docs/infrastructure.md](docs/infrastructure.md) の基盤条件、および本番運用の安全規則は守る。旧 `summit` の挙動と明示された要件が食い違うときは要件を優先する。
+- **設計・実装の裁量**: 上記の制約と不変条件を満たす限り、内部設計・モジュール内部の構造・テスト構成・リファクタリングは最も単純で読みやすく堅牢な形を自律的に選んでよい。既存の設計文書や実装計画の記述より良い構成を見つけた場合は、理由を明確にして文書ごと見直す。曖昧な業務要件や外部契約の変更を伴う場合だけ利用者に確認する。
+- **根本解決と検証**: 表面的な回避ではなく原因となる処理を直す。変更後は期待する振る舞いをテストや実行で確かめ、Go のコードを変更した場合は [docs/development.md](docs/development.md) の整形と CI 相当の静的検査を通す。
+- **一次情報での仕様確認**: 外部ライブラリ・SDK・API・CLI・クラウドサービスの挙動を記憶だけで推測しない。手元の依存ソースや `go doc`、公式ドキュメント、利用可能なドキュメント検索ツール（Context7 等）など、対象バージョンに即した一次情報で確認する。
 
-## 並行作業とコミット
+## コミットと作業の衛生
 
-- 依存関係と変更箇所で作業を分け、独立した部分は並行して進める。同じ箇所を変更するときは、先に担当と順序を決める。
-- 一つの目的に必要な変更とテストをまとめ、検証できた単位から小さくコミットする。自分の差分だけをステージし、同じファイルに他の作業者の変更があるときは `git add -p` で選ぶ。
+- 一つの目的に必要な変更・テスト・文書更新をまとめ、検証できた単位でコミットする。
+- 他の作業者の未コミット変更がワークツリーにある場合は巻き込まず、自分の変更分だけをステージしてコミットする。
 
-## データの公開範囲
+## データの公開範囲と本番操作
 
-- コミット履歴や外部ツールへの問い合わせには、公開できる情報だけを含める。認証情報・実データ・内部向けの運用メモなどの非公開資料は、`.gitignore` で除外したリポジトリ直下の `private/` に用途別に置く。
+- コミット履歴や外部ツールへの問い合わせには公開できる情報だけを含める。認証情報・実データ・内部向けの運用メモなどの非公開資料は、`.gitignore` で除外したリポジトリ直下の `private/` に用途別に置く。
 - 設定例とテストデータには架空の値を使い、通常のビルドとテストは `private/` がなくても実行できるようにする。
+- 本番環境（Fly.io / Neon / 本番 secrets 等）への操作は、利用者が明示して依頼したときだけ [docs/operations.md](docs/operations.md) に従って行う。
