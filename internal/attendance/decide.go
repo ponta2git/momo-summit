@@ -1,5 +1,7 @@
 package attendance
 
+import "time"
+
 // Slot returns the start slot that a time choice stands for. ok is false for
 // ChoiceAbsent and for any value outside the five buttons.
 func (c Choice) Slot() (Slot, bool) {
@@ -43,4 +45,20 @@ func StartSlot(roster Roster, responses []Response) (Slot, bool) {
 		latest = max(latest, slot)
 	}
 	return latest, latest != ""
+}
+
+// CheckAnswer checks a public answer button against the locked session.
+func (s Session) CheckAnswer(now time.Time, messageID string) OutcomeKind {
+	switch {
+	case s.Status != StatusAsking:
+		return OutcomeRejectedNotActive
+	case !now.Before(s.DeadlineAt):
+		return OutcomeRejectedExpired
+	case s.AskMessageID == "":
+		return OutcomeRejectedPendingMsg
+	case s.AskMessageID != messageID:
+		return OutcomeRejectedStaleMsg
+	default:
+		return OutcomeAccepted
+	}
 }

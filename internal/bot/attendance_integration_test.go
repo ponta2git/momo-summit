@@ -1,0 +1,186 @@
+package bot
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"momo-summit/internal/attendance"
+	"momo-summit/internal/discord"
+	"momo-summit/internal/postgres"
+	"momo-summit/internal/postgres/pgtest"
+	"momo-summit/internal/ui"
+)
+
+func integrationStore(t *testing.T) (*postgres.Store, *sql.DB) {
+	t.Helper()
+	url := pgtest.NewDatabase(t)
+	store, err := postgres.Open(url, postgres.Options{
+		MaxOpenConns: 4, ReadConcurrency: 2, StatementTimeout: 5 * time.Second,
+		LockTimeout: 2 * time.Second, IdleInTxTimeout: 5 * time.Second, PeekTimeout: 2 * time.Second, TxTimeout: 8 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.RecoverStartup(t.Context(), testRoster(), testNow); err != nil {
+		t.Fatal(err)
+	}
+	return store, pgtest.Open(t, url)
+}
+
+// The first confirmation fails before commit. The gateway can still accept
+// interactions while the engine retains the already-sent Discord message.
+type confirmationRetryStore struct {
+	*postgres.Store
+	confirmations int
+	bound         chan struct{}
+}
+
+func (s *confirmationRetryStore) CompleteDelivery(ctx context.Context, now time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error) {
+	s.confirmations++
+	if s.confirmations == 1 {
+		return attendance.DeliveryConfirmOutcome{}, errors.New("temporary DB failure")
+	}
+	out, err := s.Store.CompleteDelivery(ctx, now, in)
+	if err == nil {
+		if out.Kind == attendance.DeliveryConfirmed {
+			close(s.bound)
+		}
+	}
+	return out, err
+}
+
+type attendanceDiscord struct {
+	fakeDiscord
+	gateway chan discord.EventHandler
+	edits   chan discord.Message
+}
+
+func (f *attendanceDiscord) OpenGateway(ctx context.Context, handle discord.EventHandler, _ func(error)) error {
+	f.gateway <- handle
+	<-ctx.Done()
+	return nil
+}
+
+func (f *attendanceDiscord) EditChannelMessage(ctx context.Context, id string, msg discord.Message) error {
+	if id != "1" {
+		return errors.New("edit addressed to wrong post")
+	}
+	select {
+	case f.edits <- msg:
+		return f.fakeDiscord.EditChannelMessage(ctx, id, msg)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func awaitValue[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for bot")
+		var zero T
+		return zero
+	}
+}
+
+func TestManualAskThroughGateway(t *testing.T) {
+	t.Parallel()
+	store, db := integrationStore(t)
+	retries := &confirmationRetryStore{Store: store, bound: make(chan struct{})}
+	dc := &attendanceDiscord{gateway: make(chan discord.EventHandler, 1), edits: make(chan discord.Message, 16)}
+	// Advance from a fixed JST instant so real timers reach their scheduled retries.
+	started := time.Now()
+	opts := Options{
+		GuildID: testGuildID, ChannelID: testChannelID, Roster: testRoster(),
+		Clock: func() time.Time { return testNow.Add(time.Since(started)) }, Logger: slog.New(slog.DiscardHandler),
+		CommandEnqueueDeadline: 5 * time.Second, InteractionWaitTimeout: 6 * time.Second, DiscordAckTimeout: time.Second,
+		DiscordSendTimeout: time.Second, MaxSleep: time.Hour, LoopBackoffInitial: time.Millisecond,
+		LoopBackoffMax: time.Second, ShutdownGrace: 5 * time.Second, ShutdownCancelWait: time.Second,
+	}
+	b := New(retries, store, dc, opts)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx, nil) }()
+	defer func() {
+		cancel()
+		if err := awaitValue(t, done); err != nil {
+			t.Error(err)
+		}
+	}()
+	handle := awaitValue(t, dc.gateway)
+	deadline := time.Now().Add(5 * time.Second)
+	for runtimePhase(b.phase.Load()) != phaseReady {
+		if time.Now().After(deadline) {
+			t.Fatal("bot did not become ready")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	handle(ctx, command("ask"))
+	awaitValue(t, retries.bound)
+
+	snap, err := store.LoadStatusSnapshot(ctx, attendance.WeekKeyFromTime(testNow))
+	if err != nil || snap.ActiveSession == nil || snap.ActiveSession.Session.AskMessageID != "1" {
+		t.Fatalf("missing bound post: %+v, %v", snap, err)
+	}
+	view := *snap.ActiveSession
+	var posts []discord.Message
+	for _, call := range dc.recorded() {
+		if call.method == "SendChannelMessage" {
+			posts = append(posts, call.msg)
+		}
+	}
+	want := ui.RenderAskMessage(view, opts.Roster)
+	var noticeID string
+	var attempts int
+	if err := db.QueryRowContext(ctx, `SELECT id, attempt_count FROM public.discord_notifications
+ WHERE family = 'attendance' AND status = 'DELIVERED' AND delivered_at = terminal_at`).Scan(&noticeID, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	want.Nonce = attendance.DiscordNonce(noticeID)
+	if !reflect.DeepEqual(posts, []discord.Message{want}) || attempts != 1 || retries.confirmations != 2 {
+		t.Fatalf("sent %+v, attempts %d, DB confirmations %d", posts, attempts, retries.confirmations)
+	}
+
+	answer := func(i int, choice attendance.Choice) {
+		in := button(ui.FormatAskCustomID(view.Session.LegacyID, choice))
+		in.UserID, in.MessageID = string(opts.Roster.Members[i].UserID), view.Session.AskMessageID
+		handle(ctx, in)
+	}
+	waitFooter := func(footer string) {
+		t.Helper()
+		for {
+			if msg := awaitValue(t, dc.edits); strings.Contains(msg.Content, "いまの見込み: "+footer+" 開始") {
+				return
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	for i, choice := range []attendance.Choice{attendance.ChoiceT2200, attendance.ChoiceT2230, attendance.ChoiceT2300, attendance.ChoiceT2330} {
+		wg.Go(func() { answer(i, choice) })
+	}
+	wg.Wait()
+	waitFooter("23:30")
+	answer(3, attendance.ChoiceT2200)
+	waitFooter("23:00")
+	view, ok, err := store.LoadSessionView(ctx, view.Session.ID)
+	if err != nil || !ok || view.Session.Status != attendance.StatusAsking || len(view.Responses) != 4 ||
+		attendance.MemberChoice(view.Responses, opts.Roster.Members[3].UserID) != attendance.ChoiceT2200 {
+		t.Fatalf("after overwrite: %+v, %v", view, err)
+	}
+	for _, call := range dc.recorded() {
+		if call.method == "FollowupEphemeral" {
+			t.Fatalf("successful time button sent a private reply: %+v", call)
+		}
+	}
+}

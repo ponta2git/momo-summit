@@ -7,16 +7,6 @@ import (
 	"momo-summit/internal/attendance"
 )
 
-// Ask creates a manual attendance session for today (JST) and enqueues its ask notification.
-func (s *Store) Ask(_ context.Context, _ time.Time, _ attendance.MemberID) (attendance.CommandOutcome, error) {
-	return attendance.CommandOutcome{}, ErrNotImplemented
-}
-
-// Answer records a participant's time-slot button response in a single transaction.
-func (s *Store) Answer(_ context.Context, _ time.Time, _ attendance.AnswerInput) (attendance.CommandOutcome, error) {
-	return attendance.CommandOutcome{}, ErrNotImplemented
-}
-
 // ConfirmAbsent records an absence confirmation and transitions the session (or postpones to Saturday).
 func (s *Store) ConfirmAbsent(_ context.Context, _ time.Time, _ attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error) {
 	return attendance.CommandOutcome{}, ErrNotImplemented

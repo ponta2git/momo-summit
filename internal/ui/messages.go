@@ -1,6 +1,9 @@
 package ui
 
-import "momo-summit/internal/discord"
+import (
+	"momo-summit/internal/attendance"
+	"momo-summit/internal/discord"
+)
 
 // TryAgainLaterMessage returns the private message shown while starting or draining.
 func TryAgainLaterMessage() discord.Message {
@@ -49,4 +52,31 @@ func RejectMessage(reason RejectReason) discord.Message {
 	default:
 		return discord.Message{Content: "この操作は受け付けられません。"}
 	}
+}
+
+// BusyMessage is returned when a command could not start within its queue budget.
+func BusyMessage() discord.Message {
+	return discord.Message{Content: "処理が混み合っています。少し待ってからもう一度お試しください。"}
+}
+
+// CommandOutcomeMessage renders the private result of /ask or a refused button.
+func CommandOutcomeMessage(kind attendance.OutcomeKind) discord.Message {
+	var content string
+	switch kind {
+	case attendance.OutcomeAccepted:
+		content = "本日分の出欠確認を受け付けました。"
+	case attendance.OutcomeRejectedConflict:
+		content = "本日分の募集がすでにあるか、進行中の募集があります。/status で確認してください。"
+	case attendance.OutcomeRejectedNotFound, attendance.OutcomeRejectedNotActive:
+		content = "この募集の回答受付は終了しています。"
+	case attendance.OutcomeRejectedExpired:
+		content = "回答締切の 21:30 を過ぎています。"
+	case attendance.OutcomeRejectedPendingMsg:
+		content = "募集の投稿を確定しています。少し待ってからもう一度お試しください。"
+	case attendance.OutcomeRejectedStaleMsg:
+		content = "古い募集メッセージです。最新の募集から回答してください。"
+	case attendance.OutcomeUnavailable, attendance.OutcomeRejectedAlreadySet:
+		return RejectMessage(RejectUnavailable)
+	}
+	return discord.Message{Content: content}
 }

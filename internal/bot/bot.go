@@ -52,7 +52,7 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 	workCtx, cancelWork := context.WithCancel(context.WithoutCancel(signalCtx))
 	defer cancelWork()
 
-	stopCh := make(chan struct{})
+	stopCh := b.engine.stopCh
 	var stopOnce sync.Once
 	triggerStop := func() {
 		stopOnce.Do(func() {
@@ -83,7 +83,7 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 	// Start renderer and engine before opening Gateway so overdue deadlines and
 	// outbox delivery proceed independently of Gateway availability.
 	go b.rend.Run(workCtx, stopCh)
-	go b.engine.Run(workCtx, stopCh, func() {
+	go b.engine.Run(workCtx, func() {
 		if b.phase.CompareAndSwap(int32(phaseStarting), int32(phaseReady)) {
 			b.log.InfoContext(workCtx, "bot ready")
 		}

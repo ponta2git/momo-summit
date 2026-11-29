@@ -217,6 +217,7 @@ type WeeklyAskOutcome struct {
 type OutcomeKind string
 
 const (
+	OutcomeUnavailable        OutcomeKind = "unavailable"
 	OutcomeAccepted           OutcomeKind = "accepted"
 	OutcomeRejectedNotFound   OutcomeKind = "rejected_not_found"
 	OutcomeRejectedNotActive  OutcomeKind = "rejected_not_active"

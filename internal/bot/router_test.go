@@ -245,12 +245,6 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			in:    with(func(in *discord.Interaction) { in.CustomID = "ask:" + testSessionID + ":t2100" }),
 			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectInvalidButton))},
 		},
-		{
-			name:  "valid button not handled yet",
-			phase: phaseReady,
-			in:    button(validCustomID),
-			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectUnavailable))},
-		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -335,12 +329,7 @@ func TestRouterCommandsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			in:    with(func(in *discord.Interaction) { in.HasCommandOptions = true }),
 			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnknownCommand))},
 		},
-		{
-			name:  "ask not handled yet",
-			phase: phaseReady,
-			in:    command("ask"),
-			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnavailable))},
-		},
+
 		{
 			name:  "cancel not handled yet",
 			phase: phaseReady,

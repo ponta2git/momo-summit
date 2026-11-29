@@ -23,7 +23,7 @@ type renderer struct {
 	log          *slog.Logger
 
 	mu       sync.Mutex
-	dirty    map[attendance.SessionID]time.Time // first failure time; zero when fresh
+	dirty    map[attendance.SessionID]renderRetry
 	notifyCh chan struct{}
 	done     chan struct{}
 }
@@ -37,7 +37,7 @@ func newRenderer(reads ReadStore, dc DiscordClient, opts Options) *renderer {
 		maxRetrySpan: opts.RendererMaxRetrySpan,
 		now:          opts.Clock,
 		log:          opts.Logger.With(slog.String("component", "renderer")),
-		dirty:        make(map[attendance.SessionID]time.Time),
+		dirty:        make(map[attendance.SessionID]renderRetry),
 		notifyCh:     make(chan struct{}, 1),
 		done:         make(chan struct{}),
 	}
@@ -48,7 +48,9 @@ func (r *renderer) MarkDirty(id attendance.SessionID) {
 		return
 	}
 	r.mu.Lock()
-	r.dirty[id] = time.Time{}
+	if _, exists := r.dirty[id]; !exists {
+		r.dirty[id] = renderRetry{}
+	}
 	r.mu.Unlock()
 
 	select {
@@ -75,77 +77,83 @@ func (r *renderer) Run(workCtx context.Context, stopCh <-chan struct{}) {
 			r.flushOnce(workCtx, true)
 			return
 		case <-r.notifyCh:
-			if retryAfter := r.flushOnce(workCtx, false); retryAfter > 0 {
-				retryTimer.Reset(retryAfter)
-			}
 		case <-retryTimer.C:
-			if retryAfter := r.flushOnce(workCtx, false); retryAfter > 0 {
-				retryTimer.Reset(retryAfter)
-			}
+		}
+		r.flushOnce(workCtx, false)
+		if next := r.nextRetry(); !next.IsZero() {
+			retryTimer.Reset(next.Sub(r.now()))
+		} else {
+			retryTimer.Stop()
 		}
 	}
 }
 
-type dirtyEntry struct {
-	id        attendance.SessionID
+type renderRetry struct {
 	firstFail time.Time
+	next      time.Time
+	attempt   int
 }
 
-func (r *renderer) flushOnce(workCtx context.Context, draining bool) (nextRetry time.Duration) {
+func (r *renderer) flushOnce(ctx context.Context, draining bool) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			r.log.ErrorContext(workCtx, "renderer panic recovered")
+			r.log.ErrorContext(ctx, "renderer panic recovered")
 		}
 	}()
-
-	entries := r.takeDirtyBatch()
-	for _, entry := range entries {
-		if err := r.renderOne(workCtx, entry.id); err != nil {
-			if draining || isPermanentEditError(err) {
-				r.log.WarnContext(workCtx, "public message edit failed",
-					slog.String("session_id", string(entry.id)),
-					slog.Any("error", err),
-				)
-				continue
-			}
-			delay := r.scheduleRetry(entry.id, entry.firstFail)
-			if delay > 0 && (nextRetry == 0 || delay < nextRetry) {
-				nextRetry = delay
-			}
+	for id, retry := range r.takeDue(r.now(), draining) {
+		err := r.renderOne(ctx, id)
+		if err == nil {
+			continue
+		}
+		r.log.WarnContext(ctx, "public message edit failed", slog.String("session_id", string(id)), slog.Any("error", err))
+		if draining || isPermanentEditError(err) {
+			continue
+		}
+		now := r.now()
+		if retry.attempt == 0 {
+			retry.firstFail = now
+		}
+		retry.attempt++
+		var retryAfter time.Duration
+		if de, ok := errors.AsType[*discord.Error](err); ok {
+			retryAfter = de.RetryAfter
+		}
+		retry.next = now.Add(JitteredBackoff(2*time.Second, 3*time.Minute, retry.attempt, retryAfter))
+		if retry.next.Sub(retry.firstFail) <= r.maxRetrySpan {
+			// An answer committed during PATCH shares this retry. renderOne
+			// always reloads the current state, including that answer.
+			r.mu.Lock()
+			r.dirty[id] = retry
+			r.mu.Unlock()
 		}
 	}
-	return nextRetry
 }
 
-func (r *renderer) takeDirtyBatch() []dirtyEntry {
+func (r *renderer) takeDue(now time.Time, draining bool) map[attendance.SessionID]renderRetry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	entries := make([]dirtyEntry, 0, len(r.dirty))
-	for id, firstFail := range r.dirty {
-		entries = append(entries, dirtyEntry{id: id, firstFail: firstFail})
-		delete(r.dirty, id)
+	batch := make(map[attendance.SessionID]renderRetry, len(r.dirty))
+	for id, retry := range r.dirty {
+		if draining || !retry.next.After(now) {
+			batch[id] = retry
+			delete(r.dirty, id)
+		}
 	}
-	return entries
+	return batch
 }
 
-func (r *renderer) scheduleRetry(id attendance.SessionID, prevFirstFail time.Time) time.Duration {
+func (r *renderer) nextRetry() time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	now := r.now()
-	firstFail := prevFirstFail
-	if firstFail.IsZero() {
-		firstFail = now
+	var next time.Time
+	for _, retry := range r.dirty {
+		if !retry.next.IsZero() && (next.IsZero() || retry.next.Before(next)) {
+			next = retry.next
+		}
 	}
-	if now.Sub(firstFail) >= r.maxRetrySpan {
-		return 0
-	}
-	// Preserve a newer MarkDirty reset if another update arrived while editing.
-	if existing, exists := r.dirty[id]; !exists || !existing.IsZero() {
-		r.dirty[id] = firstFail
-	}
-	return JitteredBackoff(2*time.Second, 3*time.Minute, 1, 0)
+	return next
 }
 
 func (r *renderer) renderOne(workCtx context.Context, id attendance.SessionID) error {

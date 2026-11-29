@@ -54,9 +54,12 @@ func (r *router) HandleInteraction(workCtx context.Context, in discord.Interacti
 		return
 	}
 	msg := r.deferredReply(workCtx, in)
+	if msg == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(workCtx, r.opts.DiscordSendTimeout)
 	defer cancel()
-	if err := respond(ctx, in, msg); err != nil {
+	if err := respond(ctx, in, *msg); err != nil {
 		r.log.WarnContext(workCtx, "interaction reply failed", slog.Any("interaction", in), slog.Any("error", err))
 	}
 }
@@ -92,31 +95,72 @@ func (r *router) acknowledge(workCtx context.Context, in discord.Interaction) in
 	return respond
 }
 
-func (r *router) deferredReply(ctx context.Context, in discord.Interaction) discord.Message {
+func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *discord.Message {
 	// Drain may have started while Discord was acknowledging the interaction.
 	if runtimePhase(r.phase.Load()) != phaseReady {
-		return ui.TryAgainLaterMessage()
+		return new(ui.TryAgainLaterMessage())
 	}
 	if reason := r.entryRejection(in); reason != "" {
-		return r.rejection(ctx, in, reason)
+		return new(r.rejection(ctx, in, reason))
 	}
 
 	switch in.Kind {
 	case discord.InteractionKindComponent:
-		if _, err := ui.ParseCustomID(in.CustomID); err != nil {
-			return r.rejection(ctx, in, ui.RejectInvalidButton)
+		action, err := ui.ParseCustomID(in.CustomID)
+		if err != nil {
+			return new(r.rejection(ctx, in, ui.RejectInvalidButton))
+		}
+		if action.Kind == ui.CustomActionAsk {
+			answer := attendance.AnswerInput{
+				SessionLegacyID: action.SessionLegacyID, MessageID: in.MessageID,
+				Actor: attendance.MemberID(in.UserID), Choice: action.Choice,
+			}
+			return r.mutate(ctx, in, func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+				return r.engine.store.Answer(ctx, now, answer)
+			})
 		}
 	case discord.InteractionKindCommand:
 		cmd, ok := ui.ParseCommand(in.CommandName)
 		if !ok || in.HasCommandOptions {
-			return r.rejection(ctx, in, ui.RejectUnknownCommand)
+			return new(r.rejection(ctx, in, ui.RejectUnknownCommand))
 		}
 		if cmd == ui.CommandStatus {
-			return r.statusReply(ctx, in)
+			return new(r.statusReply(ctx, in))
+		}
+		if cmd == ui.CommandAsk {
+			return r.mutate(ctx, in, func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+				return r.engine.store.Ask(ctx, now, r.opts.ChannelID)
+			})
 		}
 	}
-	// Mutation handlers are introduced in subsequent milestones.
-	return r.rejection(ctx, in, ui.RejectUnavailable)
+	return new(r.rejection(ctx, in, ui.RejectUnavailable))
+}
+
+func (r *router) mutate(ctx context.Context, in discord.Interaction, exec func(context.Context, time.Time) (attendance.CommandOutcome, error)) *discord.Message {
+	result, queued, draining := r.engine.Enqueue(exec)
+	if draining {
+		return new(ui.TryAgainLaterMessage())
+	}
+	if !queued {
+		return new(ui.BusyMessage())
+	}
+	reply, _ := waitCommandReply(result, r.engine.Done(), r.opts.InteractionWaitTimeout)
+	if reply.busy {
+		return new(ui.BusyMessage())
+	}
+	if reply.restarting {
+		return new(ui.TryAgainLaterMessage())
+	}
+	if reply.err != nil {
+		r.log.WarnContext(ctx, "command outcome uncertain", slog.Any("interaction", in), slog.Any("error", reply.err))
+		return new(ui.UncertainOutcomeMessage())
+	}
+	memberNo, _ := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID))
+	r.log.InfoContext(ctx, "attendance command processed", slog.Int("member_no", memberNo), slog.String("outcome", string(reply.outcome.Kind)))
+	if in.Kind == discord.InteractionKindComponent && reply.outcome.Kind == attendance.OutcomeAccepted {
+		return nil // The committed answer is visible through the public redraw.
+	}
+	return new(ui.CommandOutcomeMessage(reply.outcome.Kind))
 }
 
 func (r *router) entryRejection(in discord.Interaction) ui.RejectReason {

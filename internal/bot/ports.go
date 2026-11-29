@@ -45,19 +45,11 @@ type ReadStore interface {
 
 // EngineStore defines the coarse-grained atomic DB operations owned by the write engine.
 type EngineStore interface {
-	Ask(ctx context.Context, now time.Time, actor attendance.MemberID) (attendance.CommandOutcome, error)
+	Ask(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
 	Answer(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
-	ConfirmAbsent(ctx context.Context, now time.Time, in attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error)
-	ConfirmCancel(ctx context.Context, now time.Time, in attendance.ConfirmCancelInput) (attendance.CommandOutcome, error)
-	ConfirmCancelWeek(ctx context.Context, now time.Time, in attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error)
-	ProcessDue(ctx context.Context, now time.Time) (attendance.DueOutcome, error)
-	EnsureWeeklyAsk(ctx context.Context, now time.Time) (attendance.WeeklyAskOutcome, error)
-	PurgeHistory(ctx context.Context, now time.Time, batchLimit int) (int, error)
-	PeekHeadPending(ctx context.Context) (*attendance.OutboxItem, bool, error)
+	LoadWorkSchedule(ctx context.Context) (attendance.WorkSchedule, error)
 	CompleteDelivery(ctx context.Context, now time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error)
 	FailDelivery(ctx context.Context, now time.Time, in attendance.DeliveryFailure) error
-	CancelExpiredNotification(ctx context.Context, now time.Time, id string) error
-	NextWake(ctx context.Context, now time.Time) (time.Time, error)
 }
 
 // DiscordClient defines the minimal Discord operations consumed by Bot.
