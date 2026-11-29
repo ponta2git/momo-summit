@@ -1,21 +1,26 @@
 package attendance_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"momo-summit/internal/attendance"
 )
 
-func TestStartSlot(t *testing.T) {
-	t.Parallel()
-
-	roster := attendance.Roster{Members: []attendance.Member{
+func fourMembers() attendance.Roster {
+	return attendance.Roster{Members: []attendance.Member{
 		{UserID: "1", Index: 0},
 		{UserID: "2", Index: 1},
 		{UserID: "3", Index: 2},
 		{UserID: "4", Index: 3},
 	}}
+}
+
+func TestStartSlot(t *testing.T) {
+	t.Parallel()
+
+	roster := fourMembers()
 	answers := func(choices ...attendance.Choice) []attendance.Response {
 		out := make([]attendance.Response, 0, len(choices))
 		for i, c := range choices {
@@ -76,6 +81,57 @@ func TestStartSlot(t *testing.T) {
 
 	if _, ok := attendance.StartSlot(attendance.Roster{}, nil); ok {
 		t.Error("StartSlot with an empty roster must not decide a slot")
+	}
+}
+
+func TestStartSlotExhaustive(t *testing.T) {
+	t.Parallel()
+
+	roster := fourMembers()
+	states := [...]struct {
+		choice        attendance.Choice
+		availableFrom attendance.Slot
+	}{
+		{}, // No persisted response.
+		{choice: attendance.ChoiceAbsent},
+		{attendance.ChoiceT2200, "22:00"},
+		{attendance.ChoiceT2230, "22:30"},
+		{attendance.ChoiceT2300, "23:00"},
+		{attendance.ChoiceT2330, "23:30"},
+	}
+	const n = len(states)
+	for combination := range n * n * n * n {
+		var choices [4]attendance.Choice
+		var availableFrom [4]attendance.Slot
+		responses := make([]attendance.Response, 0, len(choices)+1)
+		code := combination
+		for i, member := range roster.Members {
+			state := states[code%n]
+			code /= n
+			choices[i], availableFrom[i] = state.choice, state.availableFrom
+			if state.choice != "" {
+				responses = append(responses, attendance.Response{MemberID: member.UserID, Choice: state.choice})
+			}
+		}
+
+		// Try each candidate in chronological order until all four can attend.
+		var want attendance.Slot
+		for _, candidate := range [...]attendance.Slot{"22:00", "22:30", "23:00", "23:30"} {
+			if !slices.ContainsFunc(availableFrom[:], func(from attendance.Slot) bool {
+				return from == "" || from > candidate
+			}) {
+				want = candidate
+				break
+			}
+		}
+		if got, ok := attendance.StartSlot(roster, responses); got != want || ok != (want != "") {
+			t.Fatalf("choices %q: got (%q, %t), want (%q, %t)", choices, got, ok, want, want != "")
+		}
+		slices.Reverse(responses)
+		responses = append(responses, attendance.Response{MemberID: "9", Choice: attendance.ChoiceT2330})
+		if got, ok := attendance.StartSlot(roster, responses); got != want || ok != (want != "") {
+			t.Fatalf("choices %q, reversed with outsider: got (%q, %t), want (%q, %t)", choices, got, ok, want, want != "")
+		}
 	}
 }
 

@@ -194,9 +194,12 @@ Interaction の受付順・検証順は [contracts.md](./contracts.md#interactio
 
 | テスト層 | 前提条件 | 検証責務 |
 |---|---|---|
-| **ユニットテスト** | DB・Discord・`private/` 不要（`go test -vet=all ./...`） | 純粋ドメインの境界時刻・判定、設定秘匿とチューニング不等式、文面・`custom_id` 解析、Discord 境界のメンション/秘匿/レート制限/close 分類、SQL ガードとエラー分類、並行制御・再描画・ドレインの不変条件（`testing/synctest` 等） |
 | **実 PostgreSQL 統合テスト** | 一時 PostgreSQL 18 と commit 固定の `momo-db`（`MOMO_SUMMIT_TEST_DATABASE_URL` 設定時、`private/` 不要。[development.md](./development.md#統合テスト)） | `momo-db` 実スキーマでの読み書き互換、一意制約と条件付き更新、非 JST セッション TimeZone での日付往復、トランザクション原子性境界、`family = 'result'` 非汚染、競合シナリオ |
-| **静的検査・イメージ検査** | CI `Verify`（[development.md](./development.md)・[operations.md](./operations.md)） | `go mod tidy`・`go fix`・`golangci-lint`（依存境界・`Prepare*` 禁止を含む）・最終 image の Trivy 検査 |
+| **境界・並行テスト** | テスト用の Discord・HTTP・store、明示的な同期点や `testing/synctest` | Bot の受付・ドレイン・再描画の順序、Discord の JSON・メンション・レート制限・close 分類・ログの秘匿。永続化を含む Gateway からのシナリオは実 DB と組み合わせる。 |
+| **純粋単体テスト** | DB・Discord・`private/` 不要 | 境界時刻・出欠判定、設定とエラー分類、文面・ボタン ID の外部契約。パッケージの入出力から結果を検証する。 |
+| **静的検査・イメージ検査** | CI `Verify`（[development.md](./development.md)・[operations.md](./operations.md)） | SQL と fuzz コーパスのガード、`go mod tidy`・`go fix`・`golangci-lint`（依存境界・`Prepare*` 禁止を含む）・最終 image の Trivy 検査 |
+
+入力の選び方は各層で決める。たとえば締切時刻の境界は単体の表で、タイマ再実行時の履歴と通知の件数は実 DB で検証する。代表例、全列挙、固定シード生成、Go 標準 fuzz の選択基準は[テストアーキテクチャ](./testing.md)、実行コマンドは[開発手順](./development.md#テストの選び方と実行)を参照する。
 
 ---
 
