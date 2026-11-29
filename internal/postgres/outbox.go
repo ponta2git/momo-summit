@@ -35,6 +35,22 @@ UPDATE public.discord_notifications
    AND purged_at IS NULL
    AND created_at >= $2::timestamptz`
 
+	// The head PENDING row blocks every later one, so only its next attempt
+	// counts. At most one session is active (sessions_active_unique).
+	queryNextWakeSQL = `
+SELECT
+  (SELECT n.next_attempt_at
+     FROM public.discord_notifications AS n
+    WHERE n.family = 'attendance'
+      AND n.status = 'PENDING'
+    ORDER BY n.created_at ASC, n.id ASC
+    LIMIT 1) AS head_next_attempt_at,
+  (SELECT CASE s.status WHEN 'ASKING' THEN s.deadline_at ELSE s.reminder_at END
+     FROM public.sessions AS s
+    WHERE s.status IN ('ASKING', 'DECIDED')
+    ORDER BY s.created_at ASC, s.id ASC
+    LIMIT 1) AS active_due_at`
+
 	queryCancelExpiredNotificationSQL = `
 UPDATE public.discord_notifications
    SET status = 'CANCELLED',
@@ -110,7 +126,22 @@ func (s *Store) PurgeHistory(_ context.Context, _ time.Time, _ int) (int, error)
 	return 0, ErrNotImplemented
 }
 
-// NextWake computes min(head PENDING next_attempt_at, active deadline/reminder, next Friday 08:00 JST).
-func (s *Store) NextWake(_ context.Context, _ time.Time) (time.Time, error) {
-	return time.Time{}, ErrNotImplemented
+// NextWake returns the earliest of the head PENDING attendance notification's
+// next attempt, the active session's deadline (ASKING) or reminder (DECIDED),
+// and the next Friday 08:00 JST after now. A past time means work is due.
+func (s *Store) NextWake(ctx context.Context, now time.Time) (time.Time, error) {
+	queryCtx, cancel := context.WithTimeout(ctx, s.opts.PeekTimeout)
+	defer cancel()
+
+	var headNextAttempt, activeDue sql.NullTime
+	if err := s.db.QueryRowContext(queryCtx, queryNextWakeSQL).Scan(&headNextAttempt, &activeDue); err != nil {
+		return time.Time{}, classifyError("next_wake", err)
+	}
+	next := attendance.NextFridayAsk(now)
+	for _, t := range []sql.NullTime{headNextAttempt, activeDue} {
+		if t.Valid && t.Time.Before(next) {
+			next = t.Time
+		}
+	}
+	return next.In(attendance.JST), nil
 }

@@ -90,8 +90,23 @@ func (s *Store) Stats() sql.DBStats {
 func (s *Store) inTx(ctx context.Context, op string, fn func(ctx context.Context, tx *sql.Tx) error) error {
 	txCtx, cancel := context.WithTimeout(ctx, s.opts.TxTimeout)
 	defer cancel()
+	return s.runTx(txCtx, op, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, fn)
+}
 
-	tx, err := s.db.BeginTx(txCtx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+// inReadTx runs fn inside a REPEATABLE READ READ ONLY transaction so that
+// several statements read one consistent snapshot. It holds a read slot, and
+// the transaction timeout also bounds the wait for that slot.
+func (s *Store) inReadTx(ctx context.Context, op string, fn func(ctx context.Context, tx *sql.Tx) error) error {
+	txCtx, cancel := context.WithTimeout(ctx, s.opts.TxTimeout)
+	defer cancel()
+	err := s.withReadSlot(txCtx, func(slotCtx context.Context) error {
+		return s.runTx(slotCtx, op, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, fn)
+	})
+	return classifyError(op, err)
+}
+
+func (s *Store) runTx(txCtx context.Context, op string, txOpts *sql.TxOptions, fn func(ctx context.Context, tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(txCtx, txOpts)
 	if err != nil {
 		return classifyError(op, err)
 	}
