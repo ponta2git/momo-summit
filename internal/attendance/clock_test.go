@@ -140,3 +140,34 @@ func TestNoticePayloadAndNonce(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkScheduleNextWake(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, time.April, 23, 12, 0, 0, 0, attendance.JST) // Thursday
+	friday := time.Date(2026, time.April, 24, 8, 0, 0, 0, attendance.JST)
+	deadline := time.Date(2026, time.April, 23, 21, 30, 0, 0, attendance.JST)
+	headAt := now.Add(5 * time.Minute).UTC()
+	overdue := now.Add(-time.Minute).UTC()
+
+	tests := []struct {
+		name string
+		work attendance.WorkSchedule
+		want time.Time
+	}{
+		{name: "idle defaults to next Friday", work: attendance.WorkSchedule{}, want: friday},
+		{name: "session deadline before Friday", work: attendance.WorkSchedule{SessionAt: deadline}, want: deadline},
+		{name: "head retry before session deadline", work: attendance.WorkSchedule{SessionAt: deadline, Head: &attendance.OutboxItem{NextAttemptAt: headAt}}, want: headAt},
+		{name: "overdue head is returned directly", work: attendance.WorkSchedule{SessionAt: deadline, Head: &attendance.OutboxItem{NextAttemptAt: overdue}}, want: overdue},
+		{name: "Friday before later retry", work: attendance.WorkSchedule{Head: &attendance.OutboxItem{NextAttemptAt: friday.Add(time.Hour)}}, want: friday},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := tc.work.NextWake(now)
+			if !got.Equal(tc.want) || got.Location() != attendance.JST {
+				t.Errorf("NextWake = %v, want %v in JST", got, tc.want)
+			}
+		})
+	}
+}

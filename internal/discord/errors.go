@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	disgodiscord "github.com/disgoorg/disgo/discord"
@@ -118,6 +119,9 @@ func classifyRESTError(op string, err error, preconditionStatuses ...int) error 
 		switch {
 		case status == http.StatusTooManyRequests:
 			dErr.Kind = ErrorKindRateLimited
+			if seconds, err := strconv.ParseUint(restErr.Response.Header.Get("Retry-After"), 10, 32); err == nil {
+				dErr.RetryAfter = time.Duration(seconds) * time.Second
+			}
 		case status >= 400 && status < 500:
 			dErr.Kind = ErrorKindPermanent
 		default:

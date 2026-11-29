@@ -56,6 +56,9 @@ func (f *fakeDiscordAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.mu.Unlock()
 
 	header := http.Header{"Content-Type": []string{"application/json"}}
+	if status == http.StatusTooManyRequests {
+		header.Set("Retry-After", "42")
+	}
 	if status != 0 {
 		return &http.Response{
 			StatusCode: status,
@@ -457,4 +460,15 @@ func mustSnowflake(t *testing.T, s string) snowflake.ID {
 		t.Fatalf("parse snowflake %q: %v", s, err)
 	}
 	return id
+}
+
+func TestChannelPost429IsSingleAttempt(t *testing.T) {
+	t.Parallel()
+	c, api := newTestClient(t)
+	api.status, api.errBody = http.StatusTooManyRequests, `{"retry_after":42}`
+	_, err := c.SendChannelMessage(t.Context(), Message{Content: "test"})
+	rate, ok := errors.AsType[*Error](err)
+	if !ok || rate.Kind != ErrorKindRateLimited || rate.RetryAfter != 42*time.Second || api.count() != 1 {
+		t.Fatalf("429 = %v, requests = %d", err, api.count())
+	}
 }

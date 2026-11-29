@@ -12,6 +12,7 @@ import (
 type commandReply struct {
 	outcome    attendance.CommandOutcome
 	restarting bool
+	busy       bool
 	err        error
 }
 
@@ -21,10 +22,6 @@ type engineCommand struct {
 	replyCh  chan commandReply
 }
 
-type pendingConfirmation struct {
-	confirm attendance.DeliveryConfirm
-}
-
 type engine struct {
 	store    EngineStore
 	dc       DiscordClient
@@ -32,9 +29,12 @@ type engine struct {
 	opts     Options
 	log      *slog.Logger
 
-	cmdCh  chan engineCommand
-	wakeCh chan struct{}
-	done   chan struct{}
+	// Only Run accesses pending. A successful POST survives a failed DB commit in memory.
+	pending *attendance.DeliveryConfirm
+	stopCh  chan struct{}
+	cmdCh   chan engineCommand
+	wakeCh  chan struct{}
+	done    chan struct{}
 
 	consecutiveFailures atomic.Int64
 	lastSuccessUnixNano atomic.Int64
@@ -51,6 +51,7 @@ func newEngine(store EngineStore, dc DiscordClient, rend *renderer, opts Options
 		renderer: rend,
 		opts:     opts,
 		log:      opts.Logger.With(slog.String("component", "engine")),
+		stopCh:   make(chan struct{}),
 		cmdCh:    make(chan engineCommand, capSize),
 		wakeCh:   make(chan struct{}, 1),
 		done:     make(chan struct{}),
@@ -78,7 +79,6 @@ func (e *engine) Health() (consecutiveFailures int64, lastSuccess time.Time) {
 
 // Enqueue submits a write command without blocking. Returns (replyCh, accepted, draining).
 func (e *engine) Enqueue(
-	stopCh <-chan struct{},
 	exec func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error),
 ) (<-chan commandReply, bool, bool) {
 	replyCh := make(chan commandReply, 1)
@@ -89,7 +89,7 @@ func (e *engine) Enqueue(
 	}
 
 	select {
-	case <-stopCh:
+	case <-e.stopCh:
 		return nil, false, true
 	default:
 	}
@@ -97,7 +97,7 @@ func (e *engine) Enqueue(
 	select {
 	case e.cmdCh <- cmd:
 		return replyCh, true, false
-	case <-stopCh:
+	case <-e.stopCh:
 		return nil, false, true
 	default:
 		return nil, false, false
@@ -106,26 +106,25 @@ func (e *engine) Enqueue(
 
 // Run owns the single-writer loop, single time.Timer, and 1-unit-at-a-time
 // outbox delivery until stopCh closes.
-func (e *engine) Run(workCtx context.Context, stopCh <-chan struct{}, onReady func()) {
+func (e *engine) Run(workCtx context.Context, onReady func()) {
 	defer close(e.done)
 
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
-	var (
-		pending     *pendingConfirmation
-		wakeAt      time.Time
-		readyCalled bool
-	)
+	var wakeAt time.Time
+	// Startup recovery has completed before Run. M4/M6 add their due work here.
+	if onReady != nil {
+		onReady()
+	}
 
 	defer func() {
 		// On drain, attempt one final confirmation if a Discord send already succeeded.
-		if pending != nil {
-			now := e.snapshotNow()
-			if _, err := e.store.CompleteDelivery(workCtx, now, pending.confirm); err != nil {
+		if pending := e.pending; pending != nil {
+			if err := e.confirmPending(workCtx); err != nil {
 				e.log.WarnContext(workCtx, "pending delivery confirmation lost during drain",
-					slog.String("notification_id", pending.confirm.NotificationID),
-					slog.String("message_id", pending.confirm.MessageID),
+					slog.String("notification_id", pending.NotificationID),
+					slog.String("message_id", pending.MessageID),
 					slog.Any("error", err),
 				)
 			}
@@ -133,9 +132,9 @@ func (e *engine) Run(workCtx context.Context, stopCh <-chan struct{}, onReady fu
 		e.drainQueuedCommands()
 	}()
 
-	for {
+	for !isClosed(e.stopCh) {
 		select {
-		case <-stopCh:
+		case <-e.stopCh:
 			return
 		case cmd := <-e.cmdCh:
 			e.runSingleCommand(workCtx, cmd)
@@ -148,13 +147,16 @@ func (e *engine) Run(workCtx context.Context, stopCh <-chan struct{}, onReady fu
 			}
 		}
 
-		next, becameReady, err := e.runCycle(workCtx, stopCh, &pending)
-		if becameReady && !readyCalled {
-			readyCalled = true
-			if onReady != nil {
-				onReady()
-			}
+		// Yield between delivery units even when both wake and command are ready.
+		select {
+		case cmd := <-e.cmdCh:
+			e.runSingleCommand(workCtx, cmd)
+		default:
 		}
+		if isClosed(e.stopCh) {
+			return
+		}
+		next, err := e.runCycle(workCtx)
 
 		if err != nil {
 			fails := e.consecutiveFailures.Add(1)
@@ -168,11 +170,6 @@ func (e *engine) Run(workCtx context.Context, stopCh <-chan struct{}, onReady fu
 		} else {
 			e.consecutiveFailures.Store(0)
 			e.lastSuccessUnixNano.Store(e.opts.Clock().UnixNano())
-			now := e.opts.Clock()
-			if !next.After(now) {
-				// Prevent tight spin-loop against Neon when no progress occurred.
-				next = now.Add(e.opts.LoopBackoffInitial)
-			}
 			wakeAt = next
 		}
 
@@ -180,124 +177,65 @@ func (e *engine) Run(workCtx context.Context, stopCh <-chan struct{}, onReady fu
 	}
 }
 
-func (e *engine) runCycle(
-	workCtx context.Context,
-	stopCh <-chan struct{},
-	pending **pendingConfirmation,
-) (nextWake time.Time, initialDueReady bool, retErr error) {
+// runCycle processes at most one delivery unit. Progress schedules another
+// unit immediately, yielding the single writer to waiting commands in between.
+func (e *engine) runCycle(ctx context.Context) (next time.Time, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			e.log.ErrorContext(workCtx, "engine cycle panic recovered")
-			retErr = context.Canceled
+			e.log.ErrorContext(ctx, "engine cycle panic recovered")
+			err = context.Canceled
 		}
 	}()
-
-	// Phase 1: confirmPending (highest priority; blocks deliverHead while set).
-	if *pending != nil {
-		if err := e.confirmPendingUnit(workCtx, pending); err != nil {
-			return time.Time{}, false, err
-		}
+	if e.pending != nil {
+		return time.Time{}, e.confirmPending(ctx)
 	}
-
-	// Yield to stopCh or queued user command after each unit.
-	if e.processOneQueuedOrStop(workCtx, stopCh) {
-		return e.opts.Clock(), false, nil
-	}
-
-	// Phase 2: processDue.
-	dueOut, err := e.store.ProcessDue(workCtx, e.snapshotNow())
+	work, err := e.store.LoadWorkSchedule(ctx)
 	if err != nil {
-		return time.Time{}, false, err
+		return time.Time{}, err
 	}
-	for _, id := range dueOut.DirtySessionIDs {
-		e.renderer.MarkDirty(id)
-	}
-
-	if e.processOneQueuedOrStop(workCtx, stopCh) {
-		return e.opts.Clock(), false, nil
-	}
-
-	// Phase 3: ensureWeeklyAsk (+ batched weekly purge when created).
-	weeklyOut, err := e.store.EnsureWeeklyAsk(workCtx, e.snapshotNow())
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	if weeklyOut.Kind == attendance.WeeklyAskCreated {
-		e.renderer.MarkDirty(weeklyOut.SessionID)
-		if !e.processOneQueuedOrStop(workCtx, stopCh) {
-			if _, purgeErr := e.store.PurgeHistory(workCtx, e.snapshotNow(), e.opts.PurgeBatchLimit); purgeErr != nil {
-				e.log.WarnContext(workCtx, "weekly history purge failed", slog.Any("error", purgeErr))
-			}
+	now := e.snapshotNow()
+	if work.Head != nil && !work.Head.NextAttemptAt.After(now) {
+		if !isClosed(e.stopCh) {
+			err = e.deliver(ctx, work.Head)
 		}
+		return time.Time{}, err
 	}
-	initialDueReady = true
-
-	if e.processOneQueuedOrStop(workCtx, stopCh) {
-		return e.opts.Clock(), initialDueReady, nil
+	if !work.SessionAt.After(now) {
+		// M4 consumes expired session deadlines. Until then an expired session
+		// must not keep the DB awake while waiting for the next outbox item.
+		work.SessionAt = time.Time{}
 	}
-
-	// Phase 4: deliverHead (only when no pending confirmation and not draining).
-	if *pending == nil && !isClosed(stopCh) {
-		if err := e.deliverHeadUnit(workCtx, pending); err != nil {
-			return time.Time{}, initialDueReady, err
-		}
+	next = work.NextWake(now)
+	if !next.After(now) {
+		// Prevent tight spin-loop against Neon when no progress occurred.
+		next = now.Add(e.opts.LoopBackoffInitial)
 	}
-
-	// Phase 5: scheduleNextWake.
-	nextWake, err = e.store.NextWake(workCtx, e.snapshotNow())
-	if err != nil {
-		return time.Time{}, initialDueReady, err
-	}
-	return nextWake, initialDueReady, nil
+	return next, nil
 }
 
-func (e *engine) confirmPendingUnit(workCtx context.Context, pending **pendingConfirmation) error {
-	out, err := e.store.CompleteDelivery(workCtx, e.snapshotNow(), (*pending).confirm)
-	if err != nil {
-		return err
+func (e *engine) confirmPending(ctx context.Context) error {
+	_, err := e.store.CompleteDelivery(ctx, e.snapshotNow(), *e.pending)
+	if err == nil {
+		e.pending = nil
 	}
-	if out.DirtySessionID != "" {
-		e.renderer.MarkDirty(out.DirtySessionID)
-	}
-	*pending = nil
-	return nil
-}
-
-func (e *engine) deliverHeadUnit(workCtx context.Context, _ **pendingConfirmation) error {
-	item, ok, err := e.store.PeekHeadPending(workCtx)
-	if err != nil || !ok {
-		return err
-	}
-	if item.NextAttemptAt.After(e.snapshotNow()) {
-		// Head-of-line backoff: never overtake a waiting notification.
-		return nil
-	}
-	// Feature PR wires payload decoding, reminder expiry cancellation,
-	// single-attempt REST SendChannelMessage, CompleteDelivery / FailDelivery.
-	return nil
-}
-
-func (e *engine) processOneQueuedOrStop(workCtx context.Context, stopCh <-chan struct{}) bool {
-	select {
-	case <-stopCh:
-		return true
-	case cmd := <-e.cmdCh:
-		e.runSingleCommand(workCtx, cmd)
-		return true
-	default:
-		return false
-	}
+	return err
 }
 
 func (e *engine) runSingleCommand(workCtx context.Context, cmd engineCommand) {
+	if isClosed(e.stopCh) {
+		sendNonBlocking(cmd.replyCh, commandReply{restarting: true})
+		return
+	}
 	now := e.snapshotNow()
 	if now.After(cmd.deadline) {
-		sendNonBlocking(cmd.replyCh, commandReply{err: context.DeadlineExceeded})
+		sendNonBlocking(cmd.replyCh, commandReply{busy: true})
 		return
 	}
 	out, err := cmd.exec(workCtx, now)
 	// Per docs/contracts.md: request scheduler wake-up BEFORE public message editing.
-	e.Wake()
+	if err != nil || out.Kind == attendance.OutcomeAccepted {
+		e.Wake()
+	}
 	for _, id := range out.DirtySessionIDs {
 		e.renderer.MarkDirty(id)
 	}

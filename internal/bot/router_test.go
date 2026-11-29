@@ -246,9 +246,9 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectInvalidButton))},
 		},
 		{
-			name:  "valid button not handled yet",
+			name:  "absent button not handled yet",
 			phase: phaseReady,
-			in:    button(validCustomID),
+			in:    button(ui.FormatAskCustomID(testSessionID, attendance.ChoiceAbsent)),
 			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectUnavailable))},
 		},
 	}
@@ -335,12 +335,7 @@ func TestRouterCommandsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			in:    with(func(in *discord.Interaction) { in.HasCommandOptions = true }),
 			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnknownCommand))},
 		},
-		{
-			name:  "ask not handled yet",
-			phase: phaseReady,
-			in:    command("ask"),
-			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnavailable))},
-		},
+
 		{
 			name:  "cancel not handled yet",
 			phase: phaseReady,
@@ -435,4 +430,166 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 		dcCall{method: "DeferReplyEphemeral"},
 		dcCall{method: "EditReply", msg: ui.ReadFailedMessage()},
 	)
+}
+
+type fakeEngineStore struct {
+	askFn      func(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
+	answerFn   func(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
+	scheduleFn func(ctx context.Context) (attendance.WorkSchedule, error)
+	completeFn func(ctx context.Context, now time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error)
+	failFn     func(ctx context.Context, now time.Time, in attendance.DeliveryFailure) error
+}
+
+func (f *fakeEngineStore) Ask(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error) {
+	if f.askFn != nil {
+		return f.askFn(ctx, now, channelID)
+	}
+	return attendance.CommandOutcome{}, nil
+}
+
+func (f *fakeEngineStore) Answer(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error) {
+	if f.answerFn != nil {
+		return f.answerFn(ctx, now, in)
+	}
+	return attendance.CommandOutcome{}, nil
+}
+
+func (f *fakeEngineStore) LoadWorkSchedule(ctx context.Context) (attendance.WorkSchedule, error) {
+	if f.scheduleFn != nil {
+		return f.scheduleFn(ctx)
+	}
+	return attendance.WorkSchedule{}, nil
+}
+
+func (f *fakeEngineStore) CompleteDelivery(ctx context.Context, now time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error) {
+	if f.completeFn != nil {
+		return f.completeFn(ctx, now, in)
+	}
+	return attendance.DeliveryConfirmOutcome{Kind: attendance.DeliveryConfirmed}, nil
+}
+
+func (f *fakeEngineStore) FailDelivery(ctx context.Context, now time.Time, in attendance.DeliveryFailure) error {
+	if f.failFn != nil {
+		return f.failFn(ctx, now, in)
+	}
+	return nil
+}
+
+func TestRouterMutationsAndReplies(t *testing.T) {
+	t.Parallel()
+
+	deferReply := dcCall{method: "DeferReplyEphemeral"}
+	deferUpdate := dcCall{method: "DeferUpdate"}
+	edit := func(msg discord.Message) dcCall { return dcCall{method: "EditReply", msg: msg} }
+	followup := func(msg discord.Message) dcCall { return dcCall{method: "FollowupEphemeral", msg: msg} }
+	timeBtn := button(ui.FormatAskCustomID(testSessionID, attendance.ChoiceT2230))
+
+	tests := []struct {
+		name      string
+		in        discord.Interaction
+		store     *fakeEngineStore
+		queueFull bool
+		stopped   bool
+		want      []dcCall
+	}{
+		{
+			name: "ask accepted",
+			in:   command("ask"),
+			store: &fakeEngineStore{askFn: func(context.Context, time.Time, string) (attendance.CommandOutcome, error) {
+				return attendance.CommandOutcome{Kind: attendance.OutcomeAccepted}, nil
+			}},
+			want: []dcCall{deferReply, edit(ui.CommandOutcomeMessage(attendance.OutcomeAccepted))},
+		},
+		{
+			name: "ask conflict",
+			in:   command("ask"),
+			store: &fakeEngineStore{askFn: func(context.Context, time.Time, string) (attendance.CommandOutcome, error) {
+				return attendance.CommandOutcome{Kind: attendance.OutcomeRejectedConflict}, nil
+			}},
+			want: []dcCall{deferReply, edit(ui.CommandOutcomeMessage(attendance.OutcomeRejectedConflict))},
+		},
+		{
+			name: "time button accepted sends no private followup",
+			in:   timeBtn,
+			store: &fakeEngineStore{answerFn: func(context.Context, time.Time, attendance.AnswerInput) (attendance.CommandOutcome, error) {
+				return attendance.CommandOutcome{Kind: attendance.OutcomeAccepted, DirtySessionIDs: []attendance.SessionID{testSessionID}}, nil
+			}},
+			want: []dcCall{deferUpdate},
+		},
+		{
+			name: "stale time button sends private refusal",
+			in:   timeBtn,
+			store: &fakeEngineStore{answerFn: func(context.Context, time.Time, attendance.AnswerInput) (attendance.CommandOutcome, error) {
+				return attendance.CommandOutcome{Kind: attendance.OutcomeRejectedStaleMsg}, nil
+			}},
+			want: []dcCall{deferUpdate, followup(ui.CommandOutcomeMessage(attendance.OutcomeRejectedStaleMsg))},
+		},
+		{
+			name: "db error reports uncertain outcome",
+			in:   command("ask"),
+			store: &fakeEngineStore{askFn: func(context.Context, time.Time, string) (attendance.CommandOutcome, error) {
+				return attendance.CommandOutcome{}, errors.New("db down")
+			}},
+			want: []dcCall{deferReply, edit(ui.UncertainOutcomeMessage())},
+		},
+		{
+			name:      "full queue reports busy",
+			in:        command("ask"),
+			store:     &fakeEngineStore{},
+			queueFull: true,
+			want:      []dcCall{deferReply, edit(ui.BusyMessage())},
+		},
+		{
+			name:    "stopped engine reports restarting",
+			in:      command("ask"),
+			store:   &fakeEngineStore{},
+			stopped: true,
+			want:    []dcCall{deferReply, edit(ui.TryAgainLaterMessage())},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reads := &fakeReads{}
+			dc := &fakeDiscord{}
+			opts := Options{
+				GuildID:                testGuildID,
+				ChannelID:              testChannelID,
+				Roster:                 testRoster(),
+				Logger:                 slog.New(slog.DiscardHandler),
+				Clock:                  func() time.Time { return testNow },
+				CommandQueueCap:        1,
+				CommandEnqueueDeadline: time.Second,
+				InteractionWaitTimeout: 2 * time.Second,
+				DiscordAckTimeout:      time.Second,
+				DiscordSendTimeout:     time.Second,
+				LoopBackoffInitial:     time.Millisecond,
+				LoopBackoffMax:         time.Second,
+				MaxSleep:               time.Hour,
+			}
+			rend := newRenderer(reads, dc, opts)
+			eng := newEngine(tc.store, dc, rend, opts)
+			if tc.queueFull {
+				eng.cmdCh <- engineCommand{}
+			}
+			if tc.stopped {
+				close(eng.stopCh)
+			}
+			if !tc.queueFull && !tc.stopped {
+				go eng.Run(t.Context(), nil)
+				t.Cleanup(func() {
+					close(eng.stopCh)
+					<-eng.Done()
+				})
+			}
+
+			var p atomic.Int32
+			p.Store(int32(phaseReady))
+			r := newRouter(reads, eng, dc, &p, opts)
+			r.HandleInteraction(t.Context(), tc.in)
+
+			assertCalls(t, dc, tc.want...)
+		})
+	}
 }

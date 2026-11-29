@@ -468,7 +468,8 @@ func TestNextWake(t *testing.T) {
 			store, db := newIntegrationStore(t)
 			tc.arrange(t, db)
 
-			got, err := store.NextWake(t.Context(), now)
+			work, err := store.LoadWorkSchedule(t.Context())
+			got := work.NextWake(now)
 			if err != nil {
 				t.Fatalf("NextWake: %v", err)
 			}

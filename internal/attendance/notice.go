@@ -96,7 +96,25 @@ type OutboxItem struct {
 	NextAttemptAt time.Time
 	AttemptCount  int
 	MaxAttempts   int
-	CreatedAt     time.Time
+}
+
+// WorkSchedule contains the two database-backed sources of scheduler work.
+type WorkSchedule struct {
+	SessionAt time.Time
+	Head      *OutboxItem
+}
+
+// NextWake returns the earliest session deadline/reminder, FIFO head attempt,
+// or Friday morning, including past instants when work is already due.
+func (w WorkSchedule) NextWake(now time.Time) time.Time {
+	next := NextFridayAsk(now)
+	if !w.SessionAt.IsZero() && w.SessionAt.Before(next) {
+		next = w.SessionAt
+	}
+	if w.Head != nil && w.Head.NextAttemptAt.Before(next) {
+		next = w.Head.NextAttemptAt
+	}
+	return next.In(JST)
 }
 
 // DeliveryConfirm records a successful Discord message send to commit in DB.
@@ -109,6 +127,7 @@ type DeliveryConfirm struct {
 
 // DeliveryFailure records a failed Discord send attempt in DB.
 type DeliveryFailure struct {
+	AttemptCount   int // observed before the attempt
 	NotificationID string
 	NextAttemptAt  time.Time
 	Permanent      bool

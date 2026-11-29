@@ -316,9 +316,54 @@ func TestRejectMessages(t *testing.T) {
 		}
 		seen[msg.Content] = reason
 	}
-	for _, msg := range []discord.Message{ui.TryAgainLaterMessage(), ui.UncertainOutcomeMessage(), ui.ReadFailedMessage()} {
+	for _, msg := range []discord.Message{ui.TryAgainLaterMessage(), ui.UncertainOutcomeMessage(), ui.ReadFailedMessage(), ui.BusyMessage()} {
 		if msg.Content == "" || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) || len(msg.Buttons) != 0 {
 			t.Errorf("message %+v must be plain text without mentions or buttons", msg)
+		}
+	}
+	for _, kind := range []attendance.OutcomeKind{
+		attendance.OutcomeAccepted,
+		attendance.OutcomeRejectedNotFound,
+		attendance.OutcomeRejectedNotActive,
+		attendance.OutcomeRejectedExpired,
+		attendance.OutcomeRejectedStaleMsg,
+		attendance.OutcomeRejectedPendingMsg,
+		attendance.OutcomeRejectedConflict,
+		attendance.OutcomeRejectedAlreadySet,
+		attendance.OutcomeKind("unexpected"),
+	} {
+		msg := ui.CommandOutcomeMessage(kind)
+		if msg.Content == "" || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) || len(msg.Buttons) != 0 {
+			t.Errorf("CommandOutcomeMessage(%q) = %+v must be plain text without mentions or buttons", kind, msg)
+		}
+	}
+}
+
+func TestRenderInitialAsk(t *testing.T) {
+	t.Parallel()
+	roster := testRoster()
+
+	got, ok := ui.RenderInitialAsk(attendance.NoticePayload{
+		Kind:          attendance.NoticeKindAsk,
+		SessionID:     testSessionID,
+		CandidateDate: "2026-11-27",
+	}, roster)
+	if !ok {
+		t.Fatal("RenderInitialAsk rejected valid payload")
+	}
+	want := ui.RenderAskMessage(attendance.SessionView{Session: askingSession(t, "2026-11-27")}, roster)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("RenderInitialAsk =\n%+v\nwant\n%+v", got, want)
+	}
+
+	for name, bad := range map[string]attendance.NoticePayload{
+		"missing date":       {Kind: attendance.NoticeKindAsk, SessionID: testSessionID},
+		"invalid date":       {Kind: attendance.NoticeKindAsk, SessionID: testSessionID, CandidateDate: "2026-02-30"},
+		"non-canonical uuid": {Kind: attendance.NoticeKindAsk, SessionID: "11111111-2222-4333-8444-AAAAAAAAAAAA", CandidateDate: "2026-11-27"},
+		"wrong kind":         {Kind: attendance.NoticeKindReminder, SessionID: testSessionID, CandidateDate: "2026-11-27"},
+	} {
+		if _, ok := ui.RenderInitialAsk(bad, roster); ok {
+			t.Errorf("%s: RenderInitialAsk accepted invalid payload %+v", name, bad)
 		}
 	}
 }
