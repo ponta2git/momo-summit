@@ -1,0 +1,337 @@
+package ui_test
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"momo-summit/internal/attendance"
+	"momo-summit/internal/discord"
+	"momo-summit/internal/ui"
+)
+
+const testSessionID = "11111111-2222-4333-8444-555555555555"
+
+func testRoster() attendance.Roster {
+	return attendance.Roster{Members: []attendance.Member{
+		{UserID: "323456789012345678", DisplayName: "メンバーA", Index: 0},
+		{UserID: "423456789012345678", DisplayName: "メンバーB", Index: 1},
+		{UserID: "523456789012345678", DisplayName: "メンバーC", Index: 2},
+		{UserID: "623456789012345678", DisplayName: "メンバーD", Index: 3},
+	}}
+}
+
+func jst2026(month time.Month, day, hour, minute int) time.Time {
+	return time.Date(2026, month, day, hour, minute, 0, 0, attendance.JST)
+}
+
+func askingSession(t *testing.T, date string) attendance.Session {
+	t.Helper()
+	d, err := attendance.ParseDate(date)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return attendance.Session{
+		ID:            testSessionID,
+		LegacyID:      testSessionID,
+		CandidateDate: d,
+		Source:        attendance.SourceManual,
+		Status:        attendance.StatusAsking,
+		DeadlineAt:    attendance.DeadlineOf(d),
+	}
+}
+
+func answers(roster attendance.Roster, choices ...attendance.Choice) []attendance.Response {
+	out := make([]attendance.Response, 0, len(choices))
+	for i, c := range choices {
+		if c != "" {
+			out = append(out, attendance.Response{MemberID: roster.Members[i].UserID, Choice: c})
+		}
+	}
+	return out
+}
+
+func TestRenderAskMessageMatchesRequirementsLayout(t *testing.T) {
+	t.Parallel()
+	roster := testRoster()
+	view := attendance.SessionView{
+		Session:   askingSession(t, "2026-04-24"),
+		Responses: answers(roster, attendance.ChoiceT2230, "", attendance.ChoiceAbsent),
+	}
+
+	msg := ui.RenderAskMessage(view, roster)
+
+	want := strings.Join([]string{
+		"<@323456789012345678> <@423456789012345678> <@523456789012345678> <@623456789012345678>",
+		"🎲 桃鉄1年勝負、出欠確認です",
+		"",
+		"開催候補日: 2026-04-24(金) 22:00 以降",
+		"回答締切:   21:30",
+		"ボタン:     参加できる一番早い時間を選んでください",
+		"補足:       23:00 を選ぶと 23:00/23:30 に参加できるものとして集計します",
+		"予定が合わない場合は「今回は欠席」を選んでください（今回はお流れになります）",
+		"",
+		"回答状況",
+		"- メンバーA : 22:30",
+		"- メンバーB : 未回答",
+		"- メンバーC : 今回は欠席",
+		"- メンバーD : 未回答",
+	}, "\n")
+	if msg.Content != want {
+		t.Errorf("content =\n%s\nwant\n%s", msg.Content, want)
+	}
+	if !reflect.DeepEqual(msg.Mentions, discord.MentionUsers(roster.UserIDs()...)) {
+		t.Errorf("mentions = %+v, want the four members", msg.Mentions)
+	}
+	wantButtons := []discord.Button{
+		{CustomID: "ask:" + testSessionID + ":t2200", Label: "22:00", Style: discord.ButtonStyleSecondary},
+		{CustomID: "ask:" + testSessionID + ":t2230", Label: "22:30", Style: discord.ButtonStyleSecondary},
+		{CustomID: "ask:" + testSessionID + ":t2300", Label: "23:00", Style: discord.ButtonStyleSecondary},
+		{CustomID: "ask:" + testSessionID + ":t2330", Label: "23:30", Style: discord.ButtonStyleSecondary},
+		{CustomID: "ask:" + testSessionID + ":absent", Label: "今回は欠席", Style: discord.ButtonStyleDanger},
+	}
+	if !reflect.DeepEqual(msg.Buttons, wantButtons) {
+		t.Errorf("buttons = %+v, want %+v", msg.Buttons, wantButtons)
+	}
+	for _, b := range msg.Buttons {
+		if _, err := ui.ParseCustomID(b.CustomID); err != nil {
+			t.Errorf("button custom_id %q does not parse: %v", b.CustomID, err)
+		}
+	}
+	if msg.Ephemeral {
+		t.Error("the attendance message must be public")
+	}
+}
+
+func TestRenderAskMessageFooterAndButtons(t *testing.T) {
+	t.Parallel()
+	roster := testRoster()
+	start := jst2026(time.April, 24, 23, 0)
+	allTimes := answers(roster, attendance.ChoiceT2230, attendance.ChoiceT2300, attendance.ChoiceT2200, attendance.ChoiceT2230)
+
+	tests := []struct {
+		name      string
+		status    attendance.Status
+		reason    attendance.CancelReason
+		decided   bool
+		responses []attendance.Response
+		footer    string
+		disabled  bool
+	}{
+		{name: "partial answers", status: attendance.StatusAsking, responses: allTimes[:3]},
+		{name: "all four chose a time", status: attendance.StatusAsking, responses: allTimes, footer: "いまの見込み: 23:00 開始（21:30 に確定）"},
+		{
+			name:      "an absent answer has no tentative start",
+			status:    attendance.StatusAsking,
+			responses: answers(roster, attendance.ChoiceT2230, attendance.ChoiceAbsent, attendance.ChoiceT2200, attendance.ChoiceT2230),
+		},
+		{name: "decided", status: attendance.StatusDecided, decided: true, responses: allTimes, footer: "✅ みんなの回答がそろいました。23:00 開始で確定です", disabled: true},
+		{name: "held", status: attendance.StatusCompleted, decided: true, responses: allTimes, footer: "✅ みんなの回答がそろいました。23:00 開始で確定です", disabled: true},
+		{name: "cancelled after deciding", status: attendance.StatusCompleted, reason: attendance.CancelReasonManualCancelled, decided: true, footer: "🛑 この募集はキャンセルされました", disabled: true},
+		{name: "cancelled while asking", status: attendance.StatusCompleted, reason: attendance.CancelReasonManualCancelled, footer: "🛑 この募集はキャンセルされました", disabled: true},
+		{name: "absent", status: attendance.StatusCompleted, reason: attendance.CancelReasonAbsent, footer: "🛑 今回はお流れです。回答は締め切りました", disabled: true},
+		{name: "unanswered", status: attendance.StatusCompleted, reason: attendance.CancelReasonDeadlineUnanswered, footer: "🛑 今回はお流れです。回答は締め切りました", disabled: true},
+		{name: "Saturday cancelled", status: attendance.StatusCompleted, reason: attendance.CancelReasonSaturdayCancelled, footer: "🛑 今回はお流れです。回答は締め切りました", disabled: true},
+		{name: "postponed to Saturday", status: attendance.StatusPostponed, reason: attendance.CancelReasonAbsent, footer: "🛑 今回はお流れです。土曜回の出欠確認を送ります", disabled: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := askingSession(t, "2026-04-24")
+			s.Status = tc.status
+			s.CancelReason = tc.reason
+			if tc.decided {
+				s.DecidedStartAt = &start
+			}
+			msg := ui.RenderAskMessage(attendance.SessionView{Session: s, Responses: tc.responses}, roster)
+
+			lines := strings.Split(msg.Content, "\n")
+			last := lines[len(lines)-1]
+			if tc.footer == "" {
+				if !strings.HasPrefix(last, "- メンバーD : ") {
+					t.Errorf("unexpected footer %q", last)
+				}
+			} else if last != tc.footer || lines[len(lines)-2] != "" {
+				t.Errorf("footer = %q, want %q after a blank line", last, tc.footer)
+			}
+			if len(msg.Buttons) != 5 {
+				t.Fatalf("buttons = %d, want 5", len(msg.Buttons))
+			}
+			for _, b := range msg.Buttons {
+				if b.Disabled != tc.disabled {
+					t.Errorf("button %s disabled = %v, want %v", b.Label, b.Disabled, tc.disabled)
+				}
+			}
+		})
+	}
+}
+
+func TestRenderAskMessageKeepsDisplayNamesInert(t *testing.T) {
+	t.Parallel()
+	roster := testRoster()
+	roster.Members[0].DisplayName = "@everyone <@&1> <@999999999999999999>"
+	msg := ui.RenderAskMessage(attendance.SessionView{Session: askingSession(t, "2026-04-24")}, roster)
+
+	if !strings.Contains(msg.Content, "- @everyone <@&1> <@999999999999999999> : 未回答") {
+		t.Errorf("display name not shown verbatim:\n%s", msg.Content)
+	}
+	// Only the four configured users may be pinged; the display name cannot
+	// widen the allow list.
+	if !reflect.DeepEqual(msg.Mentions, discord.MentionUsers(roster.UserIDs()...)) {
+		t.Errorf("mentions = %+v", msg.Mentions)
+	}
+}
+
+func TestRenderStatus(t *testing.T) {
+	t.Parallel()
+	roster := testRoster()
+	now := jst2026(time.November, 27, 10, 5).Add(42 * time.Second)
+	week := attendance.WeekKeyFromTime(now)
+	stoppedAt := jst2026(time.November, 24, 20, 0)
+	friday, _ := attendance.ParseDate("2026-11-27")
+	thursday, _ := attendance.ParseDate("2026-11-26")
+	start := jst2026(time.November, 26, 23, 0)
+	reminder := start.Add(-attendance.ReminderLead)
+
+	tests := []struct {
+		name string
+		snap attendance.StatusSnapshot
+		want []string
+	}{
+		{
+			name: "nothing this week",
+			snap: attendance.StatusSnapshot{Week: week},
+			want: []string{
+				"📋 出欠確認の状態",
+				"現在時刻: 2026-11-27(金) 10:05 JST",
+				"今週（2026-W48）の金曜自動募集: 未作成",
+				"進行中の募集: なし",
+			},
+		},
+		{
+			name: "stopped by a member",
+			snap: attendance.StatusSnapshot{Week: week, WeeklySchedule: &attendance.WeeklySchedule{
+				WeekKey: week, DisabledAt: &stoppedAt, DisabledBy: roster.Members[1].UserID,
+			}},
+			want: []string{
+				"📋 出欠確認の状態",
+				"現在時刻: 2026-11-27(金) 10:05 JST",
+				"今週（2026-W48）の金曜自動募集: 停止済み（実行: メンバーB）",
+				"進行中の募集: なし",
+			},
+		},
+		{
+			name: "stopped by the old bot without an actor",
+			snap: attendance.StatusSnapshot{Week: week, WeeklySchedule: &attendance.WeeklySchedule{
+				WeekKey: week, DisabledAt: &stoppedAt,
+			}},
+			want: []string{
+				"📋 出欠確認の状態",
+				"現在時刻: 2026-11-27(金) 10:05 JST",
+				"今週（2026-W48）の金曜自動募集: 停止済み（実行者不明）",
+				"進行中の募集: なし",
+			},
+		},
+		{
+			name: "created and asking",
+			snap: attendance.StatusSnapshot{
+				Week:           week,
+				WeeklySchedule: &attendance.WeeklySchedule{WeekKey: week, AutoSessionID: testSessionID},
+				ActiveSession: &attendance.SessionView{
+					Session: attendance.Session{
+						ID: testSessionID, CandidateDate: friday, Source: attendance.SourceWeeklyAuto,
+						Status: attendance.StatusAsking, DeadlineAt: attendance.DeadlineOf(friday),
+					},
+					Responses: answers(roster, attendance.ChoiceT2200, attendance.ChoiceAbsent),
+				},
+			},
+			want: []string{
+				"📋 出欠確認の状態",
+				"現在時刻: 2026-11-27(金) 10:05 JST",
+				"今週（2026-W48）の金曜自動募集: 作成済み",
+				"進行中の募集: 2026-11-27(金) 金曜自動募集・回答受付中（締切 21:30）",
+				"回答状況",
+				"- メンバーA : 22:00",
+				"- メンバーB : 今回は欠席",
+				"- メンバーC : 未回答",
+				"- メンバーD : 未回答",
+			},
+		},
+		{
+			name: "decided manual session",
+			snap: attendance.StatusSnapshot{
+				Week: week,
+				ActiveSession: &attendance.SessionView{
+					Session: attendance.Session{
+						ID: testSessionID, CandidateDate: thursday, Source: attendance.SourceManual,
+						Status: attendance.StatusDecided, DeadlineAt: attendance.DeadlineOf(thursday),
+						DecidedStartAt: &start, ReminderAt: &reminder,
+					},
+					Responses: answers(roster, attendance.ChoiceT2200, attendance.ChoiceT2300, attendance.ChoiceT2230, attendance.ChoiceT2200),
+				},
+			},
+			want: []string{
+				"📋 出欠確認の状態",
+				"現在時刻: 2026-11-27(金) 10:05 JST",
+				"今週（2026-W48）の金曜自動募集: 未作成",
+				"進行中の募集: 2026-11-26(木) 手動募集・開催確定 23:00 開始（リマインド 22:45）",
+				"回答状況",
+				"- メンバーA : 22:00",
+				"- メンバーB : 23:00",
+				"- メンバーC : 22:30",
+				"- メンバーD : 22:00",
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			msg := ui.RenderStatus(now.UTC(), tc.snap, roster)
+			if want := strings.Join(tc.want, "\n"); msg.Content != want {
+				t.Errorf("content =\n%s\nwant\n%s", msg.Content, want)
+			}
+			if !msg.Ephemeral || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) || len(msg.Buttons) != 0 {
+				t.Errorf("status reply must be ephemeral without mentions or buttons: %+v", msg)
+			}
+		})
+	}
+}
+
+func TestRejectMessages(t *testing.T) {
+	t.Parallel()
+	reasons := []ui.RejectReason{
+		ui.RejectWrongGuild, ui.RejectWrongChannel, ui.RejectNotMember,
+		ui.RejectInvalidButton, ui.RejectUnknownCommand, ui.RejectUnavailable,
+	}
+	seen := map[string]ui.RejectReason{}
+	for _, reason := range reasons {
+		msg := ui.RejectMessage(reason)
+		if msg.Content == "" || !msg.Ephemeral || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) {
+			t.Errorf("%s: reject message %+v must be ephemeral text without mentions", reason, msg)
+		}
+		if prev, dup := seen[msg.Content]; dup {
+			t.Errorf("%s and %s share the text %q", reason, prev, msg.Content)
+		}
+		seen[msg.Content] = reason
+	}
+	for _, msg := range []discord.Message{ui.TryAgainLaterMessage(), ui.UncertainOutcomeMessage(), ui.ReadFailedMessage()} {
+		if msg.Content == "" || !msg.Ephemeral || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) {
+			t.Errorf("message %+v must be ephemeral text without mentions", msg)
+		}
+	}
+}
+
+func TestParseCommand(t *testing.T) {
+	t.Parallel()
+	for _, def := range ui.SlashCommands() {
+		if got, ok := ui.ParseCommand(def.Name); !ok || string(got) != def.Name {
+			t.Errorf("ParseCommand(%q) = %q, %v", def.Name, got, ok)
+		}
+	}
+	for _, name := range []string{"", "Status", "skip", "cancel-week"} {
+		if _, ok := ui.ParseCommand(name); ok {
+			t.Errorf("ParseCommand(%q) accepted an unknown command", name)
+		}
+	}
+}
