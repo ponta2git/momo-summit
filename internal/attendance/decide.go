@@ -1,5 +1,7 @@
 package attendance
 
+import "slices"
+
 // Slot returns the start slot that a time choice stands for. ok is false for
 // ChoiceAbsent and for any value outside the five buttons.
 func (c Choice) Slot() (Slot, bool) {
@@ -19,30 +21,28 @@ func (c Choice) Slot() (Slot, bool) {
 	}
 }
 
-// StartSlot returns the start slot once every roster member has answered with
-// a time slot: each slot means "from this time on", so the latest chosen slot
-// is the earliest time all members can join. ok is false while any member is
-// unanswered or absent.
-func StartSlot(roster Roster, responses []Response) (Slot, bool) {
-	choices := make(map[MemberID]Choice, len(responses))
-	for _, r := range responses {
-		choices[r.MemberID] = r.Choice
+// MemberChoice returns the member's answer, or the zero choice when unanswered.
+// A session has one persisted response per member of the fixed four-person roster.
+func MemberChoice(responses []Response, member MemberID) Choice {
+	for _, response := range slices.Backward(responses) {
+		if response.MemberID == member {
+			return response.Choice
+		}
 	}
+	return ""
+}
 
+// StartSlot returns the latest chosen time once every roster member has
+// answered with a time slot. An absent or unanswered member has no slot.
+func StartSlot(roster Roster, responses []Response) (Slot, bool) {
 	var latest Slot
 	for _, m := range roster.Members {
-		slot, ok := choices[m.UserID].Slot()
+		slot, ok := MemberChoice(responses, m.UserID).Slot()
 		if !ok {
 			return "", false
 		}
-		if latest == "" || slot.minuteOfDay() > latest.minuteOfDay() {
-			latest = slot
-		}
+		// Valid slots use zero-padded 24-hour HH:MM and sort chronologically.
+		latest = max(latest, slot)
 	}
 	return latest, latest != ""
-}
-
-func (s Slot) minuteOfDay() int {
-	hour, minute := s.Clock()
-	return hour*60 + minute
 }

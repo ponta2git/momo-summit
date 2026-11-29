@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"time"
 
 	"momo-summit/internal/attendance"
@@ -24,11 +23,6 @@ func formatDateTime(t time.Time) string {
 	return formatDate(attendance.DateFromTime(t)) + " " + formatClock(t) + " JST"
 }
 
-// deadlineClock is the fixed answer deadline, 21:30.
-func deadlineClock() string {
-	return fmt.Sprintf("%02d:%02d", attendance.DeadlineHour, attendance.DeadlineMinute)
-}
-
 // choiceLabel is the button label of a choice; ok is false for values that
 // are not one of the five buttons.
 func choiceLabel(c attendance.Choice) (string, bool) {
@@ -46,15 +40,10 @@ const (
 	unansweredLabel = "未回答"
 )
 
-// answerLines lists every roster member's latest answer in roster order.
-func answerLines(roster attendance.Roster, responses []attendance.Response) []string {
-	choices := make(map[attendance.MemberID]attendance.Choice, len(responses))
-	for _, r := range responses {
-		choices[r.MemberID] = r.Choice
-	}
-	lines := make([]string, 0, len(roster.Members))
+// appendAnswerLines lists every roster member's latest answer in roster order.
+func appendAnswerLines(lines []string, roster attendance.Roster, responses []attendance.Response) []string {
 	for _, m := range roster.Members {
-		label, ok := choiceLabel(choices[m.UserID])
+		label, ok := choiceLabel(attendance.MemberChoice(responses, m.UserID))
 		if !ok {
 			label = unansweredLabel
 		}

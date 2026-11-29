@@ -33,14 +33,14 @@ func RenderAskMessage(view attendance.SessionView, roster attendance.Roster) dis
 		"🎲 桃鉄1年勝負、出欠確認です",
 		"",
 		"開催候補日: " + formatDate(s.CandidateDate) + " " + string(attendance.Slot2200) + " 以降",
-		"回答締切:   " + deadlineClock(),
+		"回答締切:   " + formatClock(s.DeadlineAt),
 		"ボタン:     参加できる一番早い時間を選んでください",
 		"補足:       " + string(attendance.Slot2300) + " を選ぶと " + string(attendance.Slot2300) + "/" + string(attendance.Slot2330) + " に参加できるものとして集計します",
 		"予定が合わない場合は「" + absentLabel + "」を選んでください（今回はお流れになります）",
 		"",
 		"回答状況",
 	}
-	lines = append(lines, answerLines(roster, view.Responses)...)
+	lines = appendAnswerLines(lines, roster, view.Responses)
 	if footer := askFooter(view, roster); footer != "" {
 		lines = append(lines, "", footer)
 	}
@@ -75,7 +75,7 @@ func askFooter(view attendance.SessionView, roster attendance.Roster) string {
 	switch s.Status {
 	case attendance.StatusAsking:
 		if slot, ok := attendance.StartSlot(roster, view.Responses); ok {
-			return "いまの見込み: " + string(slot) + " 開始（" + deadlineClock() + " に確定）"
+			return "いまの見込み: " + string(slot) + " 開始（" + formatClock(s.DeadlineAt) + " に確定）"
 		}
 		return ""
 	case attendance.StatusDecided:

@@ -25,13 +25,9 @@ func RenderStatus(now time.Time, snap attendance.StatusSnapshot, roster attendan
 			"進行中の募集: "+formatDate(s.CandidateDate)+" "+sourceLabel(s.Source)+"・"+activeStateLabel(s),
 			"回答状況",
 		)
-		lines = append(lines, answerLines(roster, active.Responses)...)
+		lines = appendAnswerLines(lines, roster, active.Responses)
 	}
-	return discord.Message{
-		Content:   strings.Join(lines, "\n"),
-		Mentions:  discord.MentionNone(),
-		Ephemeral: true,
-	}
+	return ephemeral(strings.Join(lines, "\n"))
 }
 
 func weeklyAskLabel(ws *attendance.WeeklySchedule, roster attendance.Roster) string {

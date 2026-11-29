@@ -56,8 +56,12 @@ func TestRenderAskMessageMatchesRequirementsLayout(t *testing.T) {
 	t.Parallel()
 	roster := testRoster()
 	view := attendance.SessionView{
-		Session:   askingSession(t, "2026-04-24"),
-		Responses: answers(roster, attendance.ChoiceT2230, "", attendance.ChoiceAbsent),
+		Session: askingSession(t, "2026-04-24"),
+		// Response rows can arrive in a different order from the configured roster.
+		Responses: []attendance.Response{
+			{MemberID: roster.Members[2].UserID, Choice: attendance.ChoiceAbsent},
+			{MemberID: roster.Members[0].UserID, Choice: attendance.ChoiceT2230},
+		},
 	}
 
 	msg := ui.RenderAskMessage(view, roster)
