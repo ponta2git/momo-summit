@@ -78,7 +78,7 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 		b.rend.MarkDirty(id)
 	}
 
-	var handlerWG sync.WaitGroup
+	var handlers interactionHandlers
 
 	// Start renderer and engine before opening Gateway so overdue deadlines and
 	// outbox delivery proceed independently of Gateway availability.
@@ -102,8 +102,8 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 		err := b.dc.OpenGateway(
 			gwCtx,
 			func(_ context.Context, in discord.Interaction) {
-				handlerWG.Go(func() {
-					b.router.HandleInteraction(workCtx, stopCh, in)
+				handlers.start(func() {
+					b.router.HandleInteraction(workCtx, in)
 				})
 			},
 			reportFatal,
@@ -129,7 +129,7 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 	go func() {
 		<-b.engine.Done()
 		<-b.rend.Done()
-		handlerWG.Wait()
+		<-handlers.drain()
 		close(drained)
 	}()
 
@@ -152,6 +152,47 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 	// Close Gateway after drain so in-flight responses finish cleanly.
 	b.dc.CloseGateway(context.WithoutCancel(workCtx))
 	return fatalErr
+}
+
+// The Gateway stays open during drain. It may deliver another interaction as
+// the last handler finishes. Close admission and signal completion together.
+type interactionHandlers struct {
+	mu      sync.Mutex
+	active  int
+	drained chan struct{}
+}
+
+func (h *interactionHandlers) start(handle func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.drained != nil && h.active == 0 {
+		return
+	}
+	h.active++
+	go func() {
+		defer h.finish()
+		handle()
+	}()
+}
+
+func (h *interactionHandlers) finish() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.active--
+	if h.active == 0 && h.drained != nil {
+		close(h.drained)
+	}
+}
+
+// drain is called once, after the engine and renderer have stopped.
+func (h *interactionHandlers) drain() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.drained = make(chan struct{})
+	if h.active == 0 {
+		close(h.drained)
+	}
+	return h.drained
 }
 
 func (b *Bot) retryCommandSync(workCtx context.Context, stopCh <-chan struct{}, reportFatal func(error)) {

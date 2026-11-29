@@ -40,9 +40,10 @@ type dcCall struct {
 
 // fakeDiscord records the interaction responses in call order.
 type fakeDiscord struct {
-	mu     sync.Mutex
-	calls  []dcCall
-	ackErr error
+	mu              sync.Mutex
+	calls           []dcCall
+	ackErr          error
+	afterDeferReply func()
 }
 
 func (f *fakeDiscord) record(method string, msg discord.Message) {
@@ -80,6 +81,9 @@ func (f *fakeDiscord) DeferUpdate(context.Context, discord.Interaction) error {
 
 func (f *fakeDiscord) DeferReplyEphemeral(context.Context, discord.Interaction) error {
 	f.record("DeferReplyEphemeral", discord.Message{})
+	if f.afterDeferReply != nil {
+		f.afterDeferReply()
+	}
 	return f.ackErr
 }
 
@@ -115,11 +119,6 @@ func (f *fakeReads) LoadStatusSnapshot(_ context.Context, week attendance.WeekKe
 func (f *fakeReads) LoadSessionView(context.Context, attendance.SessionID) (attendance.SessionView, bool, error) {
 	f.reads.Add(1)
 	return attendance.SessionView{}, false, nil
-}
-
-func (f *fakeReads) LoadStartupRenderTargets(context.Context) ([]attendance.SessionID, error) {
-	f.reads.Add(1)
-	return nil, nil
 }
 
 func (*fakeReads) Stats() sql.DBStats { return sql.DBStats{} }
@@ -258,7 +257,7 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			dc := &fakeDiscord{ackErr: tc.ackErr}
 			r := newTestRouter(tc.phase, reads, dc)
 
-			r.HandleInteraction(t.Context(), make(chan struct{}), tc.in)
+			r.HandleInteraction(t.Context(), tc.in)
 
 			assertCalls(t, dc, tc.want...)
 			if n := reads.reads.Load(); n != 0 {
@@ -329,6 +328,12 @@ func TestRouterCommandsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnknownCommand))},
 		},
 		{
+			name:  "status with unexpected options",
+			phase: phaseReady,
+			in:    with(func(in *discord.Interaction) { in.HasCommandOptions = true }),
+			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnknownCommand))},
+		},
+		{
 			name:  "ask not handled yet",
 			phase: phaseReady,
 			in:    command("ask"),
@@ -354,13 +359,31 @@ func TestRouterCommandsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			dc := &fakeDiscord{ackErr: tc.ackErr}
 			r := newTestRouter(tc.phase, reads, dc)
 
-			r.HandleInteraction(t.Context(), make(chan struct{}), tc.in)
+			r.HandleInteraction(t.Context(), tc.in)
 
 			assertCalls(t, dc, tc.want...)
 			if n := reads.reads.Load(); n != 0 {
 				t.Errorf("DB reads = %d, want 0", n)
 			}
 		})
+	}
+}
+
+func TestRouterStopsBeforeStatusReadWhenDrainStartsDuringAck(t *testing.T) {
+	t.Parallel()
+	reads := &fakeReads{}
+	dc := &fakeDiscord{}
+	r := newTestRouter(phaseReady, reads, dc)
+	dc.afterDeferReply = func() { r.phase.Store(int32(phaseDraining)) }
+
+	r.HandleInteraction(t.Context(), command("status"))
+
+	assertCalls(t, dc,
+		dcCall{method: "DeferReplyEphemeral"},
+		dcCall{method: "EditReply", msg: ui.TryAgainLaterMessage()},
+	)
+	if got := reads.reads.Load(); got != 0 {
+		t.Errorf("DB reads = %d, want 0", got)
 	}
 }
 
@@ -380,7 +403,7 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 	reads := &fakeReads{snapshot: snap}
 	dc := &fakeDiscord{}
 	r := newTestRouter(phaseReady, reads, dc)
-	r.HandleInteraction(t.Context(), make(chan struct{}), command("status"))
+	r.HandleInteraction(t.Context(), command("status"))
 
 	assertCalls(t, dc,
 		dcCall{method: "DeferReplyEphemeral"},
@@ -394,7 +417,7 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 	reads = &fakeReads{err: errors.New("db down")}
 	dc = &fakeDiscord{}
 	r = newTestRouter(phaseReady, reads, dc)
-	r.HandleInteraction(t.Context(), make(chan struct{}), command("status"))
+	r.HandleInteraction(t.Context(), command("status"))
 	assertCalls(t, dc,
 		dcCall{method: "DeferReplyEphemeral"},
 		dcCall{method: "EditReply", msg: ui.ReadFailedMessage()},
