@@ -128,7 +128,7 @@ func decodeInteraction(t *testing.T, payload []byte) gateway.EventInteractionCre
 
 func TestInteractionEventHandlerConvertsCommandsAndButtons(t *testing.T) {
 	t.Parallel()
-	c, _ := newTestClient(t)
+	var c Client
 
 	var got []Interaction
 	handle := c.interactionEventHandler(t.Context(), func(_ context.Context, in Interaction) {
@@ -151,7 +151,7 @@ func TestInteractionEventHandlerConvertsCommandsAndButtons(t *testing.T) {
 		t.Fatalf("handled %d interactions, want 2: %+v", len(got), got)
 	}
 	cmd, btn := got[0], got[1]
-	if cmd.Kind != InteractionKindCommand || cmd.CommandName != "status" || cmd.CustomID != "" || cmd.MessageID != "" {
+	if cmd.Kind != InteractionKindCommand || cmd.CommandName != "status" || cmd.HasCommandOptions || cmd.CustomID != "" || cmd.MessageID != "" {
 		t.Errorf("command interaction = %+v", cmd)
 	}
 	if btn.Kind != InteractionKindComponent || btn.CustomID != "ask:abc:t2200" || btn.MessageID != "623456789012345678" || btn.CommandName != "" {
@@ -166,6 +166,22 @@ func TestInteractionEventHandlerConvertsCommandsAndButtons(t *testing.T) {
 		}
 		if in.token != testToken || in.interactionID.String() != testInteractionID || in.applicationID.String() != testAppID {
 			t.Errorf("response credentials not kept: %+v", in)
+		}
+	}
+}
+
+func TestInteractionKeepsUnexpectedCommandOptionsForEntryValidation(t *testing.T) {
+	t.Parallel()
+	var c Client
+	for name, options := range map[string]string{
+		"argument":      `[{"type":3,"name":"extra","value":"x"}]`,
+		"subcommand":    `[{"type":1,"name":"extra"}]`,
+		"command group": `[{"type":2,"name":"group","options":[{"type":1,"name":"extra"}]}]`,
+	} {
+		ev := decodeInteraction(t, interactionPayload(2, `{"id":"1","name":"status","type":1,"options":`+options+`}`, ""))
+		in, ok := c.toInteraction(t.Context(), ev.Interaction, time.Now())
+		if !ok || in.CommandName != "status" || !in.HasCommandOptions {
+			t.Errorf("%s: want status with options, got name=%q options=%t ok=%t", name, in.CommandName, in.HasCommandOptions, ok)
 		}
 	}
 }
@@ -303,6 +319,21 @@ func TestChannelMessagesCarryButtonsAndRosterMentions(t *testing.T) {
 		t.Errorf("components = %v, want []", req.body["components"])
 	}
 	assertNoMentions(t, req.body)
+}
+
+func TestChannelMessagesRefuseEphemeralContent(t *testing.T) {
+	t.Parallel()
+	c, api := newTestClient(t)
+	msg := Message{Content: "private reply", Ephemeral: true}
+	if _, err := c.SendChannelMessage(t.Context(), msg); !isKind(err, ErrorKindPermanent) {
+		t.Errorf("SendChannelMessage = %v, want permanent error", err)
+	}
+	if err := c.EditChannelMessage(t.Context(), "723456789012345678", msg); !isKind(err, ErrorKindPermanent) {
+		t.Errorf("EditChannelMessage = %v, want permanent error", err)
+	}
+	if n := api.count(); n != 0 {
+		t.Fatalf("made %d public requests with ephemeral content", n)
+	}
 }
 
 func TestBuildComponentsRejectsInvalidButtons(t *testing.T) {

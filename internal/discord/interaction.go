@@ -50,6 +50,7 @@ func (c *Client) toInteraction(ctx context.Context, raw disgodiscord.Interaction
 		}
 		in.Kind = InteractionKindCommand
 		in.CommandName = data.CommandName()
+		in.HasCommandOptions = len(data.Options) != 0 || data.SubCommandName != nil || data.SubCommandGroupName != nil
 	case disgodiscord.ComponentInteraction:
 		data, isButton := v.Data.(disgodiscord.ButtonInteractionData)
 		if !isButton {
@@ -114,13 +115,14 @@ func (c *Client) DeferReplyEphemeral(ctx context.Context, in Interaction) error 
 // caller can see (e.g., while not ready), on the dedicated ack REST client.
 func (c *Client) ReplyEphemeral(ctx context.Context, in Interaction, msg Message) error {
 	const op = "reply_ephemeral"
-	am, components, err := c.prepare(msg)
+	create, err := c.messageCreate(op, msg)
 	if err != nil {
-		return &Error{Op: op, Kind: ErrorKindPermanent}
+		return err
 	}
+	create.Flags = disgodiscord.MessageFlagEphemeral
 	return c.respond(ctx, op, in, disgodiscord.InteractionResponse{
 		Type: disgodiscord.InteractionResponseTypeCreateMessage,
-		Data: ephemeralCreate(msg, am, components),
+		Data: create,
 	})
 }
 
@@ -130,14 +132,12 @@ func (c *Client) EditReply(ctx context.Context, in Interaction, msg Message) err
 	if in.token == "" {
 		return &Error{Op: op, Kind: ErrorKindPermanent}
 	}
-	am, components, err := c.prepare(msg)
+	update, err := c.messageUpdate(op, msg)
 	if err != nil {
-		return &Error{Op: op, Kind: ErrorKindPermanent}
+		return err
 	}
-	if _, err := c.normalRest.UpdateInteractionResponse(in.applicationID, in.token, messageUpdate(msg, am, components), rest.WithCtx(ctx)); err != nil {
-		return classifyRESTError(op, err)
-	}
-	return nil
+	_, err = c.normalRest.UpdateInteractionResponse(in.applicationID, in.token, update, rest.WithCtx(ctx))
+	return classifyRESTError(op, err)
 }
 
 // FollowupEphemeral sends a follow-up only the caller can see with explicit AllowedMentions.
@@ -146,14 +146,13 @@ func (c *Client) FollowupEphemeral(ctx context.Context, in Interaction, msg Mess
 	if in.token == "" {
 		return &Error{Op: op, Kind: ErrorKindPermanent}
 	}
-	am, components, err := c.prepare(msg)
+	create, err := c.messageCreate(op, msg)
 	if err != nil {
-		return &Error{Op: op, Kind: ErrorKindPermanent}
+		return err
 	}
-	if _, err := c.normalRest.CreateFollowupMessage(in.applicationID, in.token, ephemeralCreate(msg, am, components), rest.WithCtx(ctx)); err != nil {
-		return classifyRESTError(op, err)
-	}
-	return nil
+	create.Flags = disgodiscord.MessageFlagEphemeral
+	_, err = c.normalRest.CreateFollowupMessage(in.applicationID, in.token, create, rest.WithCtx(ctx))
+	return classifyRESTError(op, err)
 }
 
 // respond sends an initial interaction response on the ack REST client, which
@@ -162,17 +161,5 @@ func (c *Client) respond(ctx context.Context, op string, in Interaction, resp di
 	if in.token == "" {
 		return &Error{Op: op, Kind: ErrorKindPermanent}
 	}
-	if err := c.ackRest.CreateInteractionResponse(in.interactionID, in.token, resp, rest.WithCtx(ctx)); err != nil {
-		return classifyRESTError(op, err)
-	}
-	return nil
-}
-
-func ephemeralCreate(msg Message, am disgodiscord.AllowedMentions, components []disgodiscord.LayoutComponent) disgodiscord.MessageCreate {
-	return disgodiscord.MessageCreate{
-		Content:         msg.Content,
-		Components:      components,
-		AllowedMentions: &am,
-		Flags:           disgodiscord.MessageFlagEphemeral,
-	}
+	return classifyRESTError(op, c.ackRest.CreateInteractionResponse(in.interactionID, in.token, resp, rest.WithCtx(ctx)))
 }

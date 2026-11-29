@@ -201,17 +201,15 @@ func (c *Client) CloseGateway(ctx context.Context) {
 // AllowedMentions, its buttons, and optional enforce_nonce deduplication.
 func (c *Client) SendChannelMessage(ctx context.Context, msg Message) (string, error) {
 	const op = "send_channel_message"
-	am, components, err := c.prepare(msg)
-	if err != nil {
+	if msg.Ephemeral {
 		return "", &Error{Op: op, Kind: ErrorKindPermanent}
 	}
-	create := disgodiscord.MessageCreate{
-		Content:         msg.Content,
-		Components:      components,
-		AllowedMentions: &am,
-		Nonce:           msg.Nonce,
-		EnforceNonce:    msg.Nonce != "",
+	create, err := c.messageCreate(op, msg)
+	if err != nil {
+		return "", err
 	}
+	create.Nonce = msg.Nonce
+	create.EnforceNonce = msg.Nonce != ""
 	sent, err := c.normalRest.CreateMessage(c.channelID, create, rest.WithCtx(ctx))
 	if err != nil {
 		return "", classifyRESTError(op, err)
@@ -223,38 +221,47 @@ func (c *Client) SendChannelMessage(ctx context.Context, msg Message) (string, e
 // message with explicit AllowedMentions. A message without buttons clears them.
 func (c *Client) EditChannelMessage(ctx context.Context, messageID string, msg Message) error {
 	const op = "edit_channel_message"
+	if msg.Ephemeral {
+		return &Error{Op: op, Kind: ErrorKindPermanent}
+	}
 	id, err := snowflake.Parse(messageID)
 	if err != nil {
 		return &Error{Op: op, Kind: ErrorKindPermanent}
 	}
-	am, components, err := c.prepare(msg)
+	update, err := c.messageUpdate(op, msg)
 	if err != nil {
-		return &Error{Op: op, Kind: ErrorKindPermanent}
+		return err
 	}
-	if _, err := c.normalRest.UpdateMessage(c.channelID, id, messageUpdate(msg, am, components), rest.WithCtx(ctx)); err != nil {
-		return classifyRESTError(op, err)
-	}
-	return nil
+	_, err = c.normalRest.UpdateMessage(c.channelID, id, update, rest.WithCtx(ctx))
+	return classifyRESTError(op, err)
 }
 
-// prepare resolves the roster-checked AllowedMentions and the button rows of msg.
-func (c *Client) prepare(msg Message) (disgodiscord.AllowedMentions, []disgodiscord.LayoutComponent, error) {
+// messageCreate builds the fields shared by channel and interaction messages.
+func (c *Client) messageCreate(op string, msg Message) (disgodiscord.MessageCreate, error) {
 	am, err := buildAllowedMentions(msg.Mentions, c.rosterAllowlist)
 	if err != nil {
-		return disgodiscord.AllowedMentions{}, nil, err
+		return disgodiscord.MessageCreate{}, &Error{Op: op, Kind: ErrorKindPermanent}
 	}
 	components, err := buildComponents(msg.Buttons)
 	if err != nil {
-		return disgodiscord.AllowedMentions{}, nil, err
+		return disgodiscord.MessageCreate{}, &Error{Op: op, Kind: ErrorKindPermanent}
 	}
-	return am, components, nil
+	return disgodiscord.MessageCreate{
+		Content:         msg.Content,
+		Components:      components,
+		AllowedMentions: &am,
+	}, nil
 }
 
-func messageUpdate(msg Message, am disgodiscord.AllowedMentions, components []disgodiscord.LayoutComponent) disgodiscord.MessageUpdate {
-	content := msg.Content
-	return disgodiscord.MessageUpdate{
-		Content:         &content,
-		Components:      &components,
-		AllowedMentions: &am,
+func (c *Client) messageUpdate(op string, msg Message) (disgodiscord.MessageUpdate, error) {
+	body, err := c.messageCreate(op, msg)
+	if err != nil {
+		return disgodiscord.MessageUpdate{}, err
 	}
+	// PATCH must also send empty content or components to clear their old values.
+	return disgodiscord.MessageUpdate{
+		Content:         &body.Content,
+		Components:      &body.Components,
+		AllowedMentions: body.AllowedMentions,
+	}, nil
 }

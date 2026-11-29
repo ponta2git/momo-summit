@@ -40,6 +40,7 @@ type Button struct {
 }
 
 // Message defines an outbound Discord message, edit, or interaction response.
+// Channel sends and edits reject messages marked Ephemeral.
 type Message struct {
 	Content   string
 	Mentions  Mentions
@@ -66,15 +67,16 @@ const (
 // The response credentials are unexported so they cannot be accidentally
 // logged; only interactions received from the Gateway can be answered.
 type Interaction struct {
-	ID          string
-	Kind        InteractionKind
-	GuildID     string
-	ChannelID   string
-	UserID      string
-	MessageID   string
-	CommandName string
-	CustomID    string
-	ReceivedAt  time.Time
+	ID                string
+	Kind              InteractionKind
+	GuildID           string
+	ChannelID         string
+	UserID            string
+	MessageID         string
+	CommandName       string
+	HasCommandOptions bool // includes subcommands without arguments
+	CustomID          string
+	ReceivedAt        time.Time
 
 	interactionID snowflake.ID
 	applicationID snowflake.ID
