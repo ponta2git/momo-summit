@@ -96,6 +96,15 @@ func run() int {
 		slog.Int("recovered_failed_notifications", recovery.RecoveredFailedCount),
 	)
 
+	var startupTargets []attendance.SessionID
+	if code, ok := runStartupStep(signalCtx, logger, "load_startup_render_targets", cfg.Tuning, func(ctx context.Context) error {
+		targets, readErr := store.LoadStartupRenderTargets(ctx)
+		startupTargets = targets
+		return readErr
+	}, postgres.ErrPrecondition, exitDatabase); !ok {
+		return code
+	}
+
 	dc, err := discord.NewClient(discord.Options{
 		Token:               cfg.DiscordToken.Value(),
 		GuildID:             cfg.Discord.GuildID,
@@ -175,7 +184,7 @@ func run() int {
 		ShutdownCancelWait:     cfg.Tuning.ShutdownCancelWait,
 	})
 
-	runErr := app.Run(signalCtx)
+	runErr := app.Run(signalCtx, startupTargets)
 	closeStore()
 	switch {
 	case runErr == nil && signalCtx.Err() != nil:

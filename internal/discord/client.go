@@ -2,7 +2,6 @@ package discord
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -32,6 +31,11 @@ type Client struct {
 // NewClient constructs a Discord Client with separated ack/normal REST clients,
 // default deny-all allowed_mentions, and a sanitized SDK slog logger.
 func NewClient(opts Options) (*Client, error) {
+	return newClient(opts, nil)
+}
+
+// newClient lets tests inject an in-memory HTTP transport; nil uses net/http's default.
+func newClient(opts Options, transport http.RoundTripper) (*Client, error) {
 	guildID, err := snowflake.Parse(opts.GuildID)
 	if err != nil {
 		return nil, &Error{Op: "new_client", Kind: ErrorKindPrecondition}
@@ -51,12 +55,13 @@ func NewClient(opts Options) (*Client, error) {
 
 	newREST := func(timeout time.Duration) rest.Rest {
 		httpClient := &http.Client{
-			Timeout: timeout,
+			Timeout:   timeout,
+			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
 		}
-		rc := rest.NewClient(
+		client := rest.NewClient(
 			opts.Token,
 			rest.WithHTTPClient(httpClient),
 			rest.WithLogger(sdkLog),
@@ -65,7 +70,7 @@ func NewClient(opts Options) (*Client, error) {
 				rest.WithRateLimiterLogger(sdkLog),
 			),
 		)
-		return rest.New(rc, rest.WithDefaultAllowedMentions(deny))
+		return rest.New(client, rest.WithDefaultAllowedMentions(deny))
 	}
 
 	return &Client{
@@ -116,22 +121,15 @@ func (c *Client) SyncCommands(ctx context.Context, appID string, defs []CommandD
 	return nil
 }
 
-// OpenGateway opens the disgo Gateway once with IntentGuilds only, spawning
-// handler goroutines outside the Gateway read loop, and reports fatal close
+// OpenGateway opens the disgo Gateway once with IntentGuilds only, passes each
+// slash command and button interaction to onEvent, and reports fatal close
 // codes via onFatalClose (including errors returned directly by Open).
 func (c *Client) OpenGateway(ctx context.Context, onEvent EventHandler, onFatalClose func(error)) error {
 	sdkLog := NewSDKLogger(c.opts.Logger)
 
 	gw := gateway.New(
 		c.opts.Token,
-		func(_ gateway.Gateway, eventType gateway.EventType, _ int, event gateway.EventData) {
-			if eventType != gateway.EventTypeInteractionCreate || onEvent == nil {
-				return
-			}
-			_ = event
-			// Feature implementation translates gateway.EventInteractionCreate into
-			// Interaction (recording ReceivedAt) and dispatches outside the read loop.
-		},
+		c.interactionEventHandler(ctx, onEvent),
 		gateway.WithIntents(gateway.IntentGuilds),
 		gateway.WithLogger(sdkLog),
 		gateway.WithIdentifyRateLimiter(c.limiter),
@@ -198,70 +196,64 @@ func (c *Client) CloseGateway(ctx context.Context) {
 }
 
 // SendChannelMessage posts a message to the configured channel with explicit
-// AllowedMentions and optional enforce_nonce deduplication.
+// AllowedMentions, its buttons, and optional enforce_nonce deduplication.
 func (c *Client) SendChannelMessage(ctx context.Context, msg Message) (string, error) {
-	am, err := buildAllowedMentions(msg.Mentions, c.rosterAllowlist)
+	const op = "send_channel_message"
+	create, err := c.messageCreate(op, msg)
 	if err != nil {
-		return "", &Error{Op: "send_channel_message", Kind: ErrorKindPermanent}
+		return "", err
 	}
-	create := disgodiscord.MessageCreate{
-		Content:         msg.Content,
-		AllowedMentions: &am,
-		Nonce:           msg.Nonce,
-		EnforceNonce:    msg.Nonce != "",
-	}
+	create.Nonce = msg.Nonce
+	create.EnforceNonce = msg.Nonce != ""
 	sent, err := c.normalRest.CreateMessage(c.channelID, create, rest.WithCtx(ctx))
 	if err != nil {
-		return "", classifyRESTError("send_channel_message", err)
+		return "", classifyRESTError(op, err)
 	}
 	return sent.ID.String(), nil
 }
 
-// EditChannelMessage updates an existing channel message with explicit AllowedMentions.
+// EditChannelMessage replaces the content and buttons of an existing channel
+// message with explicit AllowedMentions. A message without buttons clears them.
 func (c *Client) EditChannelMessage(ctx context.Context, messageID string, msg Message) error {
+	const op = "edit_channel_message"
 	id, err := snowflake.Parse(messageID)
 	if err != nil {
-		return &Error{Op: "edit_channel_message", Kind: ErrorKindPermanent}
+		return &Error{Op: op, Kind: ErrorKindPermanent}
 	}
+	update, err := c.messageUpdate(op, msg)
+	if err != nil {
+		return err
+	}
+	_, err = c.normalRest.UpdateMessage(c.channelID, id, update, rest.WithCtx(ctx))
+	return classifyRESTError(op, err)
+}
+
+// messageCreate builds the fields shared by channel and interaction messages.
+func (c *Client) messageCreate(op string, msg Message) (disgodiscord.MessageCreate, error) {
 	am, err := buildAllowedMentions(msg.Mentions, c.rosterAllowlist)
 	if err != nil {
-		return &Error{Op: "edit_channel_message", Kind: ErrorKindPermanent}
+		return disgodiscord.MessageCreate{}, &Error{Op: op, Kind: ErrorKindPermanent}
 	}
-	content := msg.Content
-	update := disgodiscord.MessageUpdate{
-		Content:         &content,
+	components, err := buildComponents(msg.Buttons)
+	if err != nil {
+		return disgodiscord.MessageCreate{}, &Error{Op: op, Kind: ErrorKindPermanent}
+	}
+	return disgodiscord.MessageCreate{
+		Content:         msg.Content,
+		Components:      components,
 		AllowedMentions: &am,
+	}, nil
+}
+
+func (c *Client) messageUpdate(op string, msg Message) (disgodiscord.MessageUpdate, error) {
+	body, err := c.messageCreate(op, msg)
+	if err != nil {
+		return disgodiscord.MessageUpdate{}, err
 	}
-	if _, err := c.normalRest.UpdateMessage(c.channelID, id, update, rest.WithCtx(ctx)); err != nil {
-		return classifyRESTError("edit_channel_message", err)
-	}
-	return nil
-}
-
-// DeferUpdate acknowledges a button interaction on the dedicated ack REST client.
-func (c *Client) DeferUpdate(_ context.Context, in Interaction) error {
-	if c.ackRest == nil || in.token == "" {
-		return errors.New("interaction ack missing client or token")
-	}
-	return ErrNotImplemented
-}
-
-// DeferReplyEphemeral acknowledges a slash command with an ephemeral deferred reply.
-func (c *Client) DeferReplyEphemeral(_ context.Context, _ Interaction) error {
-	return ErrNotImplemented
-}
-
-// ReplyEphemeral immediately replies ephemerally to a slash command (e.g., when not ready).
-func (c *Client) ReplyEphemeral(_ context.Context, _ Interaction, _ Message) error {
-	return ErrNotImplemented
-}
-
-// EditReply edits a deferred interaction reply with explicit AllowedMentions.
-func (c *Client) EditReply(_ context.Context, _ Interaction, _ Message) error {
-	return ErrNotImplemented
-}
-
-// FollowupEphemeral sends an ephemeral follow-up with explicit AllowedMentions.
-func (c *Client) FollowupEphemeral(_ context.Context, _ Interaction, _ Message) error {
-	return ErrNotImplemented
+	// PATCH must also send empty content or components to clear their old values.
+	return disgodiscord.MessageUpdate{
+		Content:         &body.Content,
+		Components:      &body.Components,
+		AllowedMentions: body.AllowedMentions,
+	}, nil
 }

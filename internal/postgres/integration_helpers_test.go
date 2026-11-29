@@ -83,6 +83,8 @@ type notificationFixture struct {
 	cancelReason string
 	purged       bool
 	createdAt    time.Time
+	// nextAttemptAt defaults to createdAt.
+	nextAttemptAt time.Time
 }
 
 func insertNotification(t *testing.T, db *sql.DB, n notificationFixture) {
@@ -107,17 +109,21 @@ func insertNotification(t *testing.T, db *sql.DB, n notificationFixture) {
 		at := n.createdAt.Add(2 * time.Minute)
 		purgedAt = &at
 	}
+	nextAttemptAt := n.createdAt
+	if !n.nextAttemptAt.IsZero() {
+		nextAttemptAt = n.nextAttemptAt
+	}
 	mustExec(t, db, `
 INSERT INTO public.discord_notifications (
   id, family, kind, dedupe_key, payload, payload_hash, status, attempt_count, retry_cycle,
   last_error, cancel_reason, claim_token, claim_expires_at, next_attempt_at,
   terminal_at, purged_at, created_at, updated_at)
 VALUES ($1::text, $2::text, $3::text, $1::text, $4::jsonb, $5::text, $6::text, $7::integer, $8::integer,
-  $9::text, $10::text, $11::uuid, $12::timestamptz, $13::timestamptz,
+  $9::text, $10::text, $11::uuid, $12::timestamptz, $16::timestamptz,
   $14::timestamptz, $15::timestamptz, $13::timestamptz, $13::timestamptz)`,
 		n.id, n.family, kind, payload, testPayloadHash, n.status, n.attemptCount, n.retryCycle,
 		nullText(n.lastError), nullText(n.cancelReason), claimToken, claimExpiresAt, n.createdAt,
-		terminalAt, purgedAt)
+		terminalAt, purgedAt, nextAttemptAt)
 }
 
 func nullText(s string) sql.NullString {

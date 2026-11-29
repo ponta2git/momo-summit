@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"momo-summit/internal/attendance"
 	"momo-summit/internal/discord"
 	"momo-summit/internal/ui"
 )
@@ -15,7 +16,6 @@ import (
 // Bot coordinates the runtime lifecycle (renderer, single-writer engine,
 // Gateway connection, optional command sync retry, and 27-second graceful drain).
 type Bot struct {
-	reads  ReadStore
 	engine *engine
 	rend   *renderer
 	router *router
@@ -35,10 +35,9 @@ func New(store EngineStore, reads ReadStore, dc DiscordClient, opts Options) *Bo
 	}
 
 	b := &Bot{
-		reads: reads,
-		dc:    dc,
-		opts:  opts,
-		log:   opts.Logger.With(slog.String("component", "bot")),
+		dc:   dc,
+		opts: opts,
+		log:  opts.Logger.With(slog.String("component", "bot")),
 	}
 	b.phase.Store(int32(phaseStarting))
 	b.rend = newRenderer(reads, dc, opts)
@@ -49,7 +48,7 @@ func New(store EngineStore, reads ReadStore, dc DiscordClient, opts Options) *Bo
 
 // Run runs the bot until signalCtx is cancelled or a fatal Discord precondition
 // error (such as a non-reconnectable Gateway close code) triggers drain and exit.
-func (b *Bot) Run(signalCtx context.Context) error {
+func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.SessionID) error {
 	workCtx, cancelWork := context.WithCancel(context.WithoutCancel(signalCtx))
 	defer cancelWork()
 
@@ -75,14 +74,11 @@ func (b *Bot) Run(signalCtx context.Context) error {
 		triggerStop()
 	}
 
-	// Seed startup render targets (latest session + parent if present).
-	if targets, err := b.reads.LoadStartupRenderTargets(workCtx); err == nil {
-		for _, id := range targets {
-			b.rend.MarkDirty(id)
-		}
+	for _, id := range startupTargets {
+		b.rend.MarkDirty(id)
 	}
 
-	var handlerWG sync.WaitGroup
+	var handlers interactionHandlers
 
 	// Start renderer and engine before opening Gateway so overdue deadlines and
 	// outbox delivery proceed independently of Gateway availability.
@@ -106,8 +102,8 @@ func (b *Bot) Run(signalCtx context.Context) error {
 		err := b.dc.OpenGateway(
 			gwCtx,
 			func(_ context.Context, in discord.Interaction) {
-				handlerWG.Go(func() {
-					b.router.HandleInteraction(workCtx, stopCh, in)
+				handlers.start(func() {
+					b.router.HandleInteraction(workCtx, in)
 				})
 			},
 			reportFatal,
@@ -133,7 +129,7 @@ func (b *Bot) Run(signalCtx context.Context) error {
 	go func() {
 		<-b.engine.Done()
 		<-b.rend.Done()
-		handlerWG.Wait()
+		handlers.drain()
 		close(drained)
 	}()
 
@@ -156,6 +152,37 @@ func (b *Bot) Run(signalCtx context.Context) error {
 	// Close Gateway after drain so in-flight responses finish cleanly.
 	b.dc.CloseGateway(context.WithoutCancel(workCtx))
 	return fatalErr
+}
+
+// interactionHandlers tracks active interaction goroutines while the Gateway
+// stays open during drain. Closing admission under mu before wg.Wait avoids
+// racing WaitGroup.Add with WaitGroup.Wait and keeps drain bounded.
+type interactionHandlers struct {
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+func (h *interactionHandlers) start(handle func()) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	h.wg.Add(1)
+	h.mu.Unlock()
+	go func() {
+		defer h.wg.Done()
+		handle()
+	}()
+}
+
+// drain stops admitting new handlers and waits for already-started ones to finish.
+func (h *interactionHandlers) drain() {
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	h.wg.Wait()
 }
 
 func (b *Bot) retryCommandSync(workCtx context.Context, stopCh <-chan struct{}, reportFatal func(error)) {

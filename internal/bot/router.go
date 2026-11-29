@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"log/slog"
+	"runtime/metrics"
 	"sync/atomic"
 	"time"
 
@@ -41,74 +42,131 @@ func newRouter(reads ReadStore, eng *engine, dc DiscordClient, phase *atomic.Int
 
 // HandleInteraction processes a single Discord interaction according to the
 // exact ack-first and zero-DB-before-entry-validation contract in docs/contracts.md.
-func (r *router) HandleInteraction(workCtx context.Context, stopCh <-chan struct{}, in discord.Interaction) {
+func (r *router) HandleInteraction(workCtx context.Context, in discord.Interaction) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			r.log.ErrorContext(workCtx, "interaction handler panic recovered", slog.Any("interaction", in))
 		}
 	}()
 
+	respond := r.acknowledge(workCtx, in)
+	if respond == nil {
+		return
+	}
+	msg := r.deferredReply(workCtx, in)
+	ctx, cancel := context.WithTimeout(workCtx, r.opts.DiscordSendTimeout)
+	defer cancel()
+	if err := respond(ctx, in, msg); err != nil {
+		r.log.WarnContext(workCtx, "interaction reply failed", slog.Any("interaction", in), slog.Any("error", err))
+	}
+}
+
+type interactionReply func(context.Context, discord.Interaction, discord.Message) error
+
+// acknowledge pairs a successful deferral with its private reply route.
+// An immediate reply or a failed ack ends the interaction here.
+func (r *router) acknowledge(workCtx context.Context, in discord.Interaction) interactionReply {
+	ctx, cancel := context.WithTimeout(workCtx, r.opts.DiscordAckTimeout)
+	defer cancel()
+
+	var respond interactionReply
+	var err error
 	switch in.Kind {
 	case discord.InteractionKindComponent:
-		r.handleComponent(workCtx, stopCh, in)
+		err = r.dc.DeferUpdate(ctx, in)
+		respond = r.dc.FollowupEphemeral
 	case discord.InteractionKindCommand:
-		r.handleCommand(workCtx, stopCh, in)
-	}
-}
-
-func (r *router) handleComponent(workCtx context.Context, _ <-chan struct{}, in discord.Interaction) {
-	ackCtx, cancel := context.WithTimeout(workCtx, r.opts.DiscordAckTimeout)
-	err := r.dc.DeferUpdate(ackCtx, in)
-	cancel()
-	if err != nil {
-		// Never start business processing when ack fails.
-		r.log.WarnContext(workCtx, "component ack failed", slog.Any("interaction", in), slog.Any("error", err))
-		return
-	}
-
-	if runtimePhase(r.phase.Load()) != phaseReady {
-		r.sendFollowup(workCtx, in, ui.TryAgainLaterMessage())
-		return
-	}
-
-	if !r.passEntryValidation(in) {
-		return
-	}
-	if _, err := ui.ParseCustomID(in.CustomID); err != nil {
-		return
-	}
-}
-
-func (r *router) handleCommand(workCtx context.Context, _ <-chan struct{}, in discord.Interaction) {
-	if runtimePhase(r.phase.Load()) != phaseReady {
-		ackCtx, cancel := context.WithTimeout(workCtx, r.opts.DiscordAckTimeout)
-		err := r.dc.ReplyEphemeral(ackCtx, in, ui.TryAgainLaterMessage())
-		cancel()
-		if err != nil {
-			r.log.WarnContext(workCtx, "not-ready command reply failed", slog.Any("interaction", in), slog.Any("error", err))
+		if runtimePhase(r.phase.Load()) == phaseReady {
+			err = r.dc.DeferReplyEphemeral(ctx, in)
+			respond = r.dc.EditReply
+		} else {
+			err = r.dc.ReplyEphemeral(ctx, in, ui.TryAgainLaterMessage())
 		}
-		return
+	default:
+		return nil
 	}
-
-	ackCtx, cancel := context.WithTimeout(workCtx, r.opts.DiscordAckTimeout)
-	err := r.dc.DeferReplyEphemeral(ackCtx, in)
-	cancel()
 	if err != nil {
-		r.log.WarnContext(workCtx, "command defer reply failed", slog.Any("interaction", in), slog.Any("error", err))
-		return
+		r.log.WarnContext(workCtx, "interaction ack failed", slog.Any("interaction", in), slog.Any("error", err))
+		return nil
 	}
-
-	if !r.passEntryValidation(in) {
-		return
-	}
+	return respond
 }
 
-func (r *router) passEntryValidation(in discord.Interaction) bool {
-	if in.GuildID != r.opts.GuildID || in.ChannelID != r.opts.ChannelID {
-		return false
+func (r *router) deferredReply(ctx context.Context, in discord.Interaction) discord.Message {
+	// Drain may have started while Discord was acknowledging the interaction.
+	if runtimePhase(r.phase.Load()) != phaseReady {
+		return ui.TryAgainLaterMessage()
 	}
-	_, ok := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID))
-	return ok
+	if reason := r.entryRejection(in); reason != "" {
+		return r.rejection(ctx, in, reason)
+	}
+
+	switch in.Kind {
+	case discord.InteractionKindComponent:
+		if _, err := ui.ParseCustomID(in.CustomID); err != nil {
+			return r.rejection(ctx, in, ui.RejectInvalidButton)
+		}
+	case discord.InteractionKindCommand:
+		cmd, ok := ui.ParseCommand(in.CommandName)
+		if !ok || in.HasCommandOptions {
+			return r.rejection(ctx, in, ui.RejectUnknownCommand)
+		}
+		if cmd == ui.CommandStatus {
+			return r.statusReply(ctx, in)
+		}
+	}
+	// Mutation handlers are introduced in subsequent milestones.
+	return r.rejection(ctx, in, ui.RejectUnavailable)
+}
+
+func (r *router) entryRejection(in discord.Interaction) ui.RejectReason {
+	switch {
+	case in.GuildID != r.opts.GuildID:
+		return ui.RejectWrongGuild
+	case in.ChannelID != r.opts.ChannelID:
+		return ui.RejectWrongChannel
+	}
+	if _, ok := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID)); !ok {
+		return ui.RejectNotMember
+	}
+	return ""
+}
+
+func (r *router) rejection(ctx context.Context, in discord.Interaction, reason ui.RejectReason) discord.Message {
+	r.log.InfoContext(ctx, "interaction rejected", slog.Any("interaction", in), slog.String("reason", string(reason)))
+	return ui.RejectMessage(reason)
+}
+
+func (r *router) statusReply(ctx context.Context, in discord.Interaction) discord.Message {
+	now := r.opts.Clock().In(attendance.JST).Truncate(time.Microsecond)
+	snap, err := r.reads.LoadStatusSnapshot(ctx, attendance.WeekKeyFromTime(now))
+	if err != nil {
+		r.log.WarnContext(ctx, "status snapshot failed", slog.Any("interaction", in), slog.Any("error", err))
+		return ui.ReadFailedMessage()
+	}
+	r.logHealth(ctx, in)
+	return ui.RenderStatus(now, snap, r.opts.Roster)
+}
+
+// logHealth samples only the metrics included in the status log.
+func (r *router) logHealth(ctx context.Context, in discord.Interaction) {
+	if !r.log.Enabled(ctx, slog.LevelInfo) {
+		return
+	}
+	heap := [...]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(heap[:])
+	failures, lastSuccess := r.engine.Health()
+	db := r.reads.Stats()
+	memberNo, _ := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID))
+	r.log.InfoContext(ctx, "status served",
+		slog.Int("member_no", memberNo),
+		slog.Int64("engine_consecutive_failures", failures),
+		slog.Time("engine_last_success", lastSuccess),
+		slog.Uint64("heap_alloc_bytes", heap[0].Value.Uint64()),
+		slog.Int("db_open_connections", db.OpenConnections),
+		slog.Int("db_in_use", db.InUse),
+		slog.Int64("db_wait_count", db.WaitCount),
+	)
 }
 
 // waitCommandReply waits for an already-enqueued command result without
@@ -135,13 +193,5 @@ func waitCommandReply(replyCh <-chan commandReply, engineDone <-chan struct{}, w
 		default:
 			return commandReply{err: context.DeadlineExceeded}, false
 		}
-	}
-}
-
-func (r *router) sendFollowup(workCtx context.Context, in discord.Interaction, msg discord.Message) {
-	ctx, cancel := context.WithTimeout(workCtx, r.opts.DiscordSendTimeout)
-	defer cancel()
-	if err := r.dc.FollowupEphemeral(ctx, in, msg); err != nil {
-		r.log.WarnContext(workCtx, "ephemeral followup failed", slog.Any("interaction", in), slog.Any("error", err))
 	}
 }

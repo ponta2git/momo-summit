@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/disgoorg/snowflake/v2"
 )
 
 // Options configures the Discord adapter without importing internal/config.
@@ -38,12 +40,12 @@ type Button struct {
 }
 
 // Message defines an outbound Discord message, edit, or interaction response.
+// Whether an interaction response is ephemeral is determined by the Client method.
 type Message struct {
-	Content   string
-	Mentions  Mentions
-	Buttons   []Button
-	Nonce     string
-	Ephemeral bool
+	Content  string
+	Mentions Mentions
+	Buttons  []Button
+	Nonce    string
 }
 
 // CommandDef defines a guild slash command registered via bulk overwrite.
@@ -61,19 +63,23 @@ const (
 )
 
 // Interaction holds sanitized fields from an incoming Discord interaction.
-// The interaction token is unexported so it cannot be accidentally logged.
+// The response credentials are unexported so they cannot be accidentally
+// logged; only interactions received from the Gateway can be answered.
 type Interaction struct {
-	ID          string
-	Kind        InteractionKind
-	GuildID     string
-	ChannelID   string
-	UserID      string
-	MessageID   string
-	CommandName string
-	CustomID    string
-	ReceivedAt  time.Time
+	ID                string
+	Kind              InteractionKind
+	GuildID           string
+	ChannelID         string
+	UserID            string
+	MessageID         string
+	CommandName       string
+	HasCommandOptions bool // includes subcommands without arguments
+	CustomID          string
+	ReceivedAt        time.Time
 
-	token string
+	interactionID snowflake.ID
+	applicationID snowflake.ID
+	token         string
 }
 
 // LogValue implements slog.LogValuer without exposing interaction token.
@@ -92,5 +98,6 @@ type PreflightInfo struct {
 	SessionStartResetAfter time.Duration
 }
 
-// EventHandler handles an incoming Discord interaction outside the Gateway read loop.
+// EventHandler receives an incoming Discord interaction. It runs on the Gateway
+// read loop, so it must hand the work to another goroutine and return at once.
 type EventHandler func(ctx context.Context, in Interaction)

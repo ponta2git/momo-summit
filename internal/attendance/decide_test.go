@@ -1,0 +1,79 @@
+package attendance_test
+
+import (
+	"testing"
+
+	"momo-summit/internal/attendance"
+)
+
+func TestStartSlot(t *testing.T) {
+	t.Parallel()
+
+	roster := attendance.Roster{Members: []attendance.Member{
+		{UserID: "1", Index: 0},
+		{UserID: "2", Index: 1},
+		{UserID: "3", Index: 2},
+		{UserID: "4", Index: 3},
+	}}
+	answers := func(choices ...attendance.Choice) []attendance.Response {
+		out := make([]attendance.Response, 0, len(choices))
+		for i, c := range choices {
+			out = append(out, attendance.Response{MemberID: roster.Members[i].UserID, Choice: c})
+		}
+		return out
+	}
+
+	tests := []struct {
+		name      string
+		responses []attendance.Response
+		want      attendance.Slot
+		wantOK    bool
+	}{
+		{
+			name:      "latest slot wins",
+			responses: answers(attendance.ChoiceT2230, attendance.ChoiceT2300, attendance.ChoiceT2200, attendance.ChoiceT2230),
+			want:      attendance.Slot2300,
+			wantOK:    true,
+		},
+		{
+			name:      "all earliest",
+			responses: answers(attendance.ChoiceT2200, attendance.ChoiceT2200, attendance.ChoiceT2200, attendance.ChoiceT2200),
+			want:      attendance.Slot2200,
+			wantOK:    true,
+		},
+		{
+			name:      "one at the last slot",
+			responses: answers(attendance.ChoiceT2200, attendance.ChoiceT2330, attendance.ChoiceT2200, attendance.ChoiceT2300),
+			want:      attendance.Slot2330,
+			wantOK:    true,
+		},
+		{
+			name:      "unanswered member",
+			responses: answers(attendance.ChoiceT2200, attendance.ChoiceT2200, attendance.ChoiceT2200),
+		},
+		{
+			name:      "absent member",
+			responses: answers(attendance.ChoiceT2200, attendance.ChoiceAbsent, attendance.ChoiceT2200, attendance.ChoiceT2200),
+		},
+		{
+			name: "answers from outside the roster do not count",
+			responses: append(
+				answers(attendance.ChoiceT2200, attendance.ChoiceT2200, attendance.ChoiceT2200),
+				attendance.Response{MemberID: "9", Choice: attendance.ChoiceT2200},
+			),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := attendance.StartSlot(roster, tc.responses)
+			if got != tc.want || ok != tc.wantOK {
+				t.Fatalf("StartSlot = (%q, %v), want (%q, %v)", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+
+	if _, ok := attendance.StartSlot(attendance.Roster{}, nil); ok {
+		t.Error("StartSlot with an empty roster must not decide a slot")
+	}
+}

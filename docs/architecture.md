@@ -110,7 +110,7 @@ attendance ──► (stdlib ONLY)
 
 - 複数操作による同一 Session の更新要求を `dirty` 集合で集約し、編集直前に `ReadStore` から最新永続状態を読んで再構築・PATCH することで、古い状態による上書きを防ぐ。
 - 一時エラー（429・5xx・通信）は対象ごとの初回失敗時刻から上限時間まで再試行し、403・404 は再試行せずログのみ残す。ドレイン時は残存分を最大 1 周処理して再登録しない。
-- 起動時に `ask_message_id` を持つ最新 Session とその親 Session（最大 2 件）を再描画対象へ投入し、commit と終端編集の間の強制終了や金曜順延直後のクラッシュからもボタン無効化・フッター表示を回復する。
+- 起動時に `ask_message_id` を持つ最新 Session とその親 Session（最大 2 件）を再描画対象へ投入し、commit と終端編集の間の強制終了や金曜順延直後のクラッシュからもボタン無効化・フッター表示を回復する。旧版が投稿・終端編集した `source = 'legacy'` の Session は対象にしない（旧版固有の中止理由や回答を Go 版の文面で上書きしないため）。
 
 ### デッドロック不在の根拠
 
@@ -157,7 +157,7 @@ attendance ──► (stdlib ONLY)
 起動前の前提検証と一時障害バックオフは `main` が担い、検証・回復済みのアダプタを `bot.Run` へ渡す。
 
 1. **初期化・設定検証（`main`）**: stdout JSON `log/slog`（`slog.SetDefault`）と `SIGTERM`/`SIGINT` 監視を用意し、`config.Load` と `Tuning.Validate` を実行する。Go ランタイムのメモリ上限が無制限相当（`debug.SetMemoryLimit(-1) == math.MaxInt64`）なら既定のソフト上限を適用する（有限値が設定済みならその値を尊重）。設定不備は **終了コード 3**。
-2. **DB の起動時復旧（`main`）**　切替期間中は旧版固有の残存状態を先に確認する。`RecoverStartup` でメンバーを非破壊同期し、作成 24 時間以内の未整理 `FAILED` 出欠通知を復帰させる。切替残存・DB の認証、接続先、権限の前提不備は **終了コード 4**、一時障害はプロセス内でバックオフして再試行する（signal 中断時は **終了コード 0**）。
+2. **DB の起動時復旧（`main`）**　切替期間中は旧版固有の残存状態を先に確認する。`RecoverStartup` でメンバーを非破壊同期し、作成 24 時間以内の未整理 `FAILED` 出欠通知を復帰させる。最新募集とその親の再描画対象もこの段階で読み取り、ランタイム起動時に renderer へ渡す。切替残存・DB の認証、接続先、権限の前提不備は **終了コード 4**、一時障害はプロセス内でバックオフして再試行する（signal 中断時は **終了コード 0**）。
 3. **Discord 事前確認・初回コマンド同期（`main`）**: `Preflight`（`GetGatewayBot` + `GetCurrentApplication`）で token と `SessionStartLimit` を確認し、残数が閾値以下ならリセットまでプロセス内待機する。続けて Gateway 接続前に 4 コマンドの初回同期を試行する。事前確認の 401 またはコマンド同期の 401・403・404 は **終了コード 5**。コマンド同期が一時障害なら `CommandSyncPending` として次フェーズへ進みバックグラウンドで再試行する。
 4. **ランタイム起動（`bot.Run`）**: `phaseStarting` のまま `renderer` と `engine` を Gateway より先に開始し（期限超過の締切判定・配送を Gateway 状態から独立させる）、専用 goroutine で `OpenGateway` を 1 回呼ぶ（`IntentGuilds` のみ、SDK 内蔵再接続、`IdentifyRateLimiter`、`WithCloseHandler`）。初回 `ProcessDue` と `EnsureWeeklyAsk` が完了した時点で業務受付中（`phaseReady`）へ遷移する（コマンド同期の一時障害や outbox バックオフ消化は待たない）。
 
@@ -181,7 +181,7 @@ attendance ──► (stdlib ONLY)
 `signalCtx`（停止合図）と `workCtx`（処理中完了用）を分離し、Fly の `kill_timeout` 目安（[fly.toml](../fly.toml)）より短い総予算（具体値は [internal/config/tuning.go](../internal/config/tuning.go)）で段階的に閉じる。
 
 1. **受付停止**: `phaseDraining` へ遷移、`StopIdentify` で待機中 Identify を解除、`stopCh` を閉じる。
-2. **通常ドレイン**: 実行中の 1 単位・`renderer` の最終 1 周・実行中ハンドラ（`handlerWG`）の完了を待つ。
+2. **通常ドレイン**: 実行中の 1 単位・`renderer` の最終 1 周・実行中ハンドラの完了を待つ。`engine`・`renderer` の停止まではドレイン中に届く Interaction にも再試行を案内し、両者の停止後に新規ハンドラ受付を閉じて実行中ハンドラの完了を待つ。
 3. **強制収束**: 時間超過時は `workCtx` をキャンセルして短い猶予だけ待つ。
 4. **接続解放と終了**: `CloseGateway` を上限付き goroutine 待機で打ち切り（進行中 dial による予算超過を防止）、続いて `Store.Close` を上限付きで閉じてから `shutdown complete` を出力し、signal 経路なら 0、致命エラー経路なら該当非 0 コードを返す。
 
@@ -241,7 +241,7 @@ attendance ──► (stdlib ONLY)
 
 - stdout への単一 `slog.NewJSONHandler` と `slog.SetDefault` のみを用い、`sloglint`（静的メッセージ、`snake_case`、`*Context`）を守る。
 - メンバー識別は設定順の `member_no`（0〜3）に限定し、Discord user ID・表示名・token・DSN・Interaction token・`payload`・生ドライバーエラーを出さない。
-- `runtime.MemStats`・`sql.DBStats`・`engine.Health()` は起動・遷移・障害・`/status` 応答時にのみ観測し、監視目的で DB を起こさない。
+- `runtime/metrics` のヒープ使用量・`sql.DBStats`・`engine.Health()` は起動・遷移・障害・`/status` 応答時にのみ観測し、監視目的で DB を起こさない。
 
 ### テスト層の役割分担
 
