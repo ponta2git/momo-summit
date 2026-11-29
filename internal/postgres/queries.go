@@ -9,42 +9,31 @@ import (
 	"momo-summit/internal/attendance"
 )
 
-// sessionColumns lists the sessions columns read by scanSession, in order.
-// Dates are read as text so the result does not depend on the DB TimeZone.
-const sessionColumns = `s.id::text, s.legacy_id, s.week_key, s.candidate_date_iso::text, s.source,
-       COALESCE(s.parent_session_id::text, ''), s.postpone_count, s.status, COALESCE(s.cancel_reason, ''),
-       s.channel_id, COALESCE(s.ask_message_id, ''), s.deadline_at, s.decided_start_at,
-       s.reminder_at, s.reminder_sent_at`
-
 const (
 	queryWeeklyScheduleSQL = `
 SELECT COALESCE(auto_session_id::text, ''), disabled_at, COALESCE(disabled_by, '')
   FROM public.weekly_ask_schedules
  WHERE week_key = $1::text`
 
-	// At most one session is active (sessions_active_unique).
-	queryActiveSessionSQL = `
-SELECT ` + sessionColumns + `
+	// A left join keeps the session even before the first response. Both
+	// predicates below select at most one session (sessions_active_unique or PK).
+	selectSessionViewSQL = `
+SELECT s.id::text, s.legacy_id, s.week_key, s.candidate_date_iso::text, s.source,
+       COALESCE(s.parent_session_id::text, ''), s.postpone_count, s.status, COALESCE(s.cancel_reason, ''),
+       s.channel_id, COALESCE(s.ask_message_id, ''), s.deadline_at, s.decided_start_at,
+       s.reminder_at, s.reminder_sent_at, COALESCE(m.user_id, ''), COALESCE(r.choice, ''), r.answered_at
   FROM public.sessions AS s
+  LEFT JOIN public.responses AS r ON r.session_id = s.id
+  LEFT JOIN public.members AS m ON m.id = r.member_id`
+
+	queryActiveSessionSQL = selectSessionViewSQL + `
  WHERE s.status IN ('ASKING', 'DECIDED')
- ORDER BY s.created_at ASC, s.id ASC
- LIMIT 1`
+ ORDER BY m.user_id`
 
-	querySessionByIDSQL = `
-SELECT ` + sessionColumns + `
-  FROM public.sessions AS s
- WHERE s.id = $1::uuid`
+	querySessionByIDSQL = selectSessionViewSQL + `
+ WHERE s.id = $1::uuid
+ ORDER BY m.user_id`
 
-	queryResponsesSQL = `
-SELECT m.user_id, r.choice, r.answered_at
-  FROM public.responses AS r
-  JOIN public.members AS m ON m.id = r.member_id
- WHERE r.session_id = $1::uuid
- ORDER BY m.user_id ASC`
-
-	// The latest session the bot posted and its parent (a postponed Friday)
-	// when that one was posted too. Legacy sessions were posted and last
-	// edited by the old bot, so they are left as they are.
 	queryStartupRenderTargetsSQL = `
 SELECT latest.id::text, COALESCE(parent.id::text, '')
   FROM (SELECT id, parent_session_id
@@ -55,7 +44,8 @@ SELECT latest.id::text, COALESCE(parent.id::text, '')
          LIMIT 1) AS latest
   LEFT JOIN public.sessions AS parent
     ON parent.id = latest.parent_session_id
-   AND parent.ask_message_id IS NOT NULL`
+   AND parent.ask_message_id IS NOT NULL
+   AND parent.source <> 'legacy'`
 )
 
 // LoadStatusSnapshot reads this week's Friday auto-ask schedule and the active
@@ -63,27 +53,13 @@ SELECT latest.id::text, COALESCE(parent.id::text, '')
 func (s *Store) LoadStatusSnapshot(ctx context.Context, week attendance.WeekKey) (attendance.StatusSnapshot, error) {
 	snap := attendance.StatusSnapshot{Week: week}
 	err := s.inReadTx(ctx, "load_status_snapshot", func(txCtx context.Context, tx *sql.Tx) error {
-		schedule, found, err := loadWeeklySchedule(txCtx, tx, week)
+		var err error
+		snap.WeeklySchedule, err = loadWeeklySchedule(txCtx, tx, week)
 		if err != nil {
 			return err
 		}
-		if found {
-			snap.WeeklySchedule = &schedule
-		}
-
-		session, err := scanSession(tx.QueryRowContext(txCtx, queryActiveSessionSQL))
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		responses, err := loadResponses(txCtx, tx, session.ID)
-		if err != nil {
-			return err
-		}
-		snap.ActiveSession = &attendance.SessionView{Session: session, Responses: responses}
-		return nil
+		snap.ActiveSession, err = readSessionView(tx.QueryContext(txCtx, queryActiveSessionSQL))
+		return err
 	})
 	if err != nil {
 		return attendance.StatusSnapshot{}, err
@@ -94,29 +70,16 @@ func (s *Store) LoadStatusSnapshot(ctx context.Context, week attendance.WeekKey)
 // LoadSessionView loads a session and its responses from one consistent
 // snapshot. found is false when no session has the given ID.
 func (s *Store) LoadSessionView(ctx context.Context, id attendance.SessionID) (attendance.SessionView, bool, error) {
-	var (
-		view  attendance.SessionView
-		found bool
-	)
-	err := s.inReadTx(ctx, "load_session_view", func(txCtx context.Context, tx *sql.Tx) error {
-		session, err := scanSession(tx.QueryRowContext(txCtx, querySessionByIDSQL, string(id)))
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		responses, err := loadResponses(txCtx, tx, session.ID)
-		if err != nil {
-			return err
-		}
-		view, found = attendance.SessionView{Session: session, Responses: responses}, true
-		return nil
+	var view *attendance.SessionView
+	err := s.withReadSlot(ctx, "load_session_view", func(readCtx context.Context) error {
+		var err error
+		view, err = readSessionView(s.db.QueryContext(readCtx, querySessionByIDSQL, string(id)))
+		return err
 	})
-	if err != nil {
+	if err != nil || view == nil {
 		return attendance.SessionView{}, false, err
 	}
-	return view, found, nil
+	return *view, true, nil
 }
 
 // LoadStartupRenderTargets returns up to 2 sessions to re-render at startup:
@@ -124,116 +87,85 @@ func (s *Store) LoadSessionView(ctx context.Context, id attendance.SessionID) (a
 // has ask_message_id too. Legacy sessions are excluded.
 func (s *Store) LoadStartupRenderTargets(ctx context.Context) ([]attendance.SessionID, error) {
 	var ids []attendance.SessionID
-	err := s.inReadTx(ctx, "load_startup_render_targets", func(txCtx context.Context, tx *sql.Tx) error {
-		var latest, parent string
-		err := tx.QueryRowContext(txCtx, queryStartupRenderTargetsSQL).Scan(&latest, &parent)
+	err := s.withReadSlot(ctx, "load_startup_render_targets", func(readCtx context.Context) error {
+		var latest, parent attendance.SessionID
+		err := s.db.QueryRowContext(readCtx, queryStartupRenderTargetsSQL).Scan(&latest, &parent)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		ids = append(ids, attendance.SessionID(latest))
+		ids = append(ids, latest)
 		if parent != "" {
-			ids = append(ids, attendance.SessionID(parent))
+			ids = append(ids, parent)
 		}
 		return nil
 	})
+	return ids, err
+}
+
+func loadWeeklySchedule(ctx context.Context, tx *sql.Tx, week attendance.WeekKey) (*attendance.WeeklySchedule, error) {
+	schedule := attendance.WeeklySchedule{WeekKey: week}
+	var disabledAt sql.NullTime
+	err := tx.QueryRowContext(ctx, queryWeeklyScheduleSQL, week.String()).Scan(&schedule.AutoSessionID, &disabledAt, &schedule.DisabledBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	return ids, nil
+	schedule.DisabledAt = jstPtr(disabledAt)
+	return &schedule, nil
 }
 
-func loadWeeklySchedule(ctx context.Context, tx *sql.Tx, week attendance.WeekKey) (attendance.WeeklySchedule, bool, error) {
-	var (
-		autoSessionID, disabledBy string
-		disabledAt                sql.NullTime
-	)
-	err := tx.QueryRowContext(ctx, queryWeeklyScheduleSQL, week.String()).Scan(&autoSessionID, &disabledAt, &disabledBy)
-	if errors.Is(err, sql.ErrNoRows) {
-		return attendance.WeeklySchedule{}, false, nil
-	}
-	if err != nil {
-		return attendance.WeeklySchedule{}, false, err
-	}
-	return attendance.WeeklySchedule{
-		WeekKey:       week,
-		AutoSessionID: attendance.SessionID(autoSessionID),
-		DisabledAt:    jstPtr(disabledAt),
-		DisabledBy:    attendance.MemberID(disabledBy),
-	}, true, nil
-}
-
-func loadResponses(ctx context.Context, tx *sql.Tx, id attendance.SessionID) ([]attendance.Response, error) {
-	rows, err := tx.QueryContext(ctx, queryResponsesSQL, string(id))
+// readSessionView consumes the joined rows for one session. An empty result
+// means the session is missing. A row with NULL answered_at means no answers yet.
+func readSessionView(rows *sql.Rows, err error) (*attendance.SessionView, error) {
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []attendance.Response
+	var (
+		view                                       attendance.SessionView
+		weekKey, candidateDate                     string
+		decidedStartAt, reminderAt, reminderSentAt sql.NullTime
+	)
+	sess := &view.Session
 	for rows.Next() {
-		var (
-			r              attendance.Response
-			userID, choice string
-		)
-		if err := rows.Scan(&userID, &choice, &r.AnsweredAt); err != nil {
+		var response attendance.Response
+		var answeredAt sql.NullTime
+		if err := rows.Scan(
+			&sess.ID, &sess.LegacyID, &weekKey, &candidateDate, &sess.Source,
+			&sess.ParentSessionID, &sess.PostponeCount, &sess.Status, &sess.CancelReason,
+			&sess.ChannelID, &sess.AskMessageID, &sess.DeadlineAt, &decidedStartAt,
+			&reminderAt, &reminderSentAt, &response.MemberID, &response.Choice, &answeredAt,
+		); err != nil {
 			return nil, err
 		}
-		r.MemberID = attendance.MemberID(userID)
-		r.Choice = attendance.Choice(choice)
-		r.AnsweredAt = r.AnsweredAt.In(attendance.JST)
-		out = append(out, r)
+		if answeredAt.Valid {
+			response.AnsweredAt = answeredAt.Time.In(attendance.JST)
+			view.Responses = append(view.Responses, response)
+		}
 	}
-	if err := rows.Err(); err != nil {
+	if err := rows.Err(); err != nil || sess.ID == "" {
 		return nil, err
 	}
-	return out, nil
-}
 
-type rowScanner interface {
-	Scan(dest ...any) error
-}
-
-// scanSession reads one row of sessionColumns. sql.ErrNoRows passes through.
-func scanSession(row rowScanner) (attendance.Session, error) {
-	var (
-		sess                                               attendance.Session
-		id, weekKey, candidateDate, source, parent, status string
-		cancelReason                                       string
-		decidedStartAt, reminderAt, reminderSentAt         sql.NullTime
-	)
-	if err := row.Scan(
-		&id, &sess.LegacyID, &weekKey, &candidateDate, &source,
-		&parent, &sess.PostponeCount, &status, &cancelReason,
-		&sess.ChannelID, &sess.AskMessageID, &sess.DeadlineAt, &decidedStartAt,
-		&reminderAt, &reminderSentAt,
-	); err != nil {
-		return attendance.Session{}, err
-	}
-
-	week, err := attendance.ParseWeekKey(weekKey)
+	sess.WeekKey, err = attendance.ParseWeekKey(weekKey)
 	if err != nil {
-		return attendance.Session{}, &Error{Op: "decode_session_week_key", Kind: ErrorKindInternal}
+		return nil, &Error{Op: "decode_session_week_key", Kind: ErrorKindInternal}
 	}
-	date, err := attendance.ParseDate(candidateDate)
+	sess.CandidateDate, err = attendance.ParseDate(candidateDate)
 	if err != nil {
-		return attendance.Session{}, &Error{Op: "decode_session_candidate_date", Kind: ErrorKindInternal}
+		return nil, &Error{Op: "decode_session_candidate_date", Kind: ErrorKindInternal}
 	}
-
-	sess.ID = attendance.SessionID(id)
-	sess.WeekKey = week
-	sess.CandidateDate = date
-	sess.Source = attendance.Source(source)
-	sess.ParentSessionID = attendance.SessionID(parent)
-	sess.Status = attendance.Status(status)
-	sess.CancelReason = attendance.CancelReason(cancelReason)
 	sess.DeadlineAt = sess.DeadlineAt.In(attendance.JST)
 	sess.DecidedStartAt = jstPtr(decidedStartAt)
 	sess.ReminderAt = jstPtr(reminderAt)
 	sess.ReminderSentAt = jstPtr(reminderSentAt)
-	return sess, nil
+	return &view, nil
 }
 
 func jstPtr(t sql.NullTime) *time.Time {

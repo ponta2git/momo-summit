@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
@@ -90,25 +89,22 @@ func (s *Store) Stats() sql.DBStats {
 func (s *Store) inTx(ctx context.Context, op string, fn func(ctx context.Context, tx *sql.Tx) error) error {
 	txCtx, cancel := context.WithTimeout(ctx, s.opts.TxTimeout)
 	defer cancel()
-	return s.runTx(txCtx, op, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, fn)
+	return classifyError(op, s.runTx(txCtx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, fn))
 }
 
 // inReadTx runs fn inside a REPEATABLE READ READ ONLY transaction so that
 // several statements read one consistent snapshot. It holds a read slot, and
 // the transaction timeout also bounds the wait for that slot.
 func (s *Store) inReadTx(ctx context.Context, op string, fn func(ctx context.Context, tx *sql.Tx) error) error {
-	txCtx, cancel := context.WithTimeout(ctx, s.opts.TxTimeout)
-	defer cancel()
-	err := s.withReadSlot(txCtx, func(slotCtx context.Context) error {
-		return s.runTx(slotCtx, op, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, fn)
+	return s.withReadSlot(ctx, op, func(readCtx context.Context) error {
+		return s.runTx(readCtx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, fn)
 	})
-	return classifyError(op, err)
 }
 
-func (s *Store) runTx(txCtx context.Context, op string, txOpts *sql.TxOptions, fn func(ctx context.Context, tx *sql.Tx) error) error {
+func (s *Store) runTx(txCtx context.Context, txOpts *sql.TxOptions, fn func(ctx context.Context, tx *sql.Tx) error) error {
 	tx, err := s.db.BeginTx(txCtx, txOpts)
 	if err != nil {
-		return classifyError(op, err)
+		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -124,28 +120,27 @@ SELECT set_config('statement_timeout', $1::text, true),
 		strconv.FormatInt(s.opts.LockTimeout.Milliseconds(), 10),
 		strconv.FormatInt(s.opts.IdleInTxTimeout.Milliseconds(), 10),
 	); err != nil {
-		return classifyError(op, err)
+		return err
 	}
 
 	if err := fn(txCtx, tx); err != nil {
-		return classifyError(op, err)
+		return err
 	}
-
-	if err := tx.Commit(); err != nil {
-		return classifyError(op, err)
-	}
-	return nil
+	return tx.Commit()
 }
 
 // withReadSlot limits concurrent read queries so /status and renderer bursts
-// never starve the write engine out of DBMaxOpenConns.
-func (s *Store) withReadSlot(ctx context.Context, fn func(ctx context.Context) error) error {
+// never starve the write engine out of DBMaxOpenConns. The same timeout
+// covers both waiting for a slot and executing the read.
+func (s *Store) withReadSlot(ctx context.Context, op string, fn func(ctx context.Context) error) error {
+	readCtx, cancel := context.WithTimeout(ctx, s.opts.TxTimeout)
+	defer cancel()
 	select {
 	case s.readSem <- struct{}{}:
 		defer func() { <-s.readSem }()
-		return fn(ctx)
-	case <-ctx.Done():
-		return fmt.Errorf("acquire read slot: %w", ctx.Err())
+		return classifyError(op, fn(readCtx))
+	case <-readCtx.Done():
+		return classifyError(op, readCtx.Err())
 	}
 }
 

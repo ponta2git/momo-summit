@@ -12,13 +12,16 @@ import (
 // All SQL touching public.discord_notifications lives exclusively in this file
 // (plus the startup cutover check in cutover.go) and hardcodes family = 'attendance'.
 const (
-	queryPeekHeadPendingSQL = `
-SELECT id, dedupe_key, payload::text, next_attempt_at, attempt_count, max_attempts, created_at
+	// Delivery and wake calculation must select exactly the same head.
+	fromHeadPendingSQL = `
   FROM public.discord_notifications
  WHERE family = 'attendance'
    AND status = 'PENDING'
  ORDER BY created_at ASC, id ASC
  LIMIT 1`
+
+	queryPeekHeadPendingSQL = `
+SELECT id, dedupe_key, payload::text, next_attempt_at, attempt_count, max_attempts, created_at` + fromHeadPendingSQL
 
 	// The recovery window includes rows created exactly 24 hours ago.
 	queryRecoverRecentFailedSQL = `
@@ -38,18 +41,12 @@ UPDATE public.discord_notifications
 	// The head PENDING row blocks every later one, so only its next attempt
 	// counts. At most one session is active (sessions_active_unique).
 	queryNextWakeSQL = `
-SELECT
-  (SELECT n.next_attempt_at
-     FROM public.discord_notifications AS n
-    WHERE n.family = 'attendance'
-      AND n.status = 'PENDING'
-    ORDER BY n.created_at ASC, n.id ASC
-    LIMIT 1) AS head_next_attempt_at,
+SELECT LEAST(
+  $1::timestamptz,
+  (SELECT next_attempt_at` + fromHeadPendingSQL + `),
   (SELECT CASE s.status WHEN 'ASKING' THEN s.deadline_at ELSE s.reminder_at END
      FROM public.sessions AS s
-    WHERE s.status IN ('ASKING', 'DECIDED')
-    ORDER BY s.created_at ASC, s.id ASC
-    LIMIT 1) AS active_due_at`
+    WHERE s.status IN ('ASKING', 'DECIDED')))`
 
 	queryCancelExpiredNotificationSQL = `
 UPDATE public.discord_notifications
@@ -133,15 +130,9 @@ func (s *Store) NextWake(ctx context.Context, now time.Time) (time.Time, error) 
 	queryCtx, cancel := context.WithTimeout(ctx, s.opts.PeekTimeout)
 	defer cancel()
 
-	var headNextAttempt, activeDue sql.NullTime
-	if err := s.db.QueryRowContext(queryCtx, queryNextWakeSQL).Scan(&headNextAttempt, &activeDue); err != nil {
+	var next time.Time
+	if err := s.db.QueryRowContext(queryCtx, queryNextWakeSQL, attendance.NextFridayAsk(now)).Scan(&next); err != nil {
 		return time.Time{}, classifyError("next_wake", err)
-	}
-	next := attendance.NextFridayAsk(now)
-	for _, t := range []sql.NullTime{headNextAttempt, activeDue} {
-		if t.Valid && t.Time.Before(next) {
-			next = t.Time
-		}
 	}
 	return next.In(attendance.JST), nil
 }

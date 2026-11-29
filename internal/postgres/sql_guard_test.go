@@ -101,6 +101,7 @@ func TestSQLGuardInvariants(t *testing.T) {
 func looksLikeSQL(s string) bool {
 	upper := strings.ToUpper(s)
 	return strings.Contains(upper, "SELECT ") ||
+		strings.Contains(upper, "FROM PUBLIC.") ||
 		strings.Contains(upper, "INSERT ") ||
 		strings.Contains(upper, "UPDATE ") ||
 		strings.Contains(upper, "DELETE ")

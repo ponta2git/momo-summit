@@ -301,6 +301,21 @@ func TestLoadStartupRenderTargets(t *testing.T) {
 			},
 		},
 		{
+			name: "legacy parent keeps its original message",
+			arrange: func(t *testing.T, db *sql.DB) []string {
+				t.Helper()
+				parent := insertSessionFixture(t, db, sessionFixture{
+					source: attendance.SourceLegacy, status: attendance.StatusPostponed,
+					date: "2026-11-27", askMessageID: "623456789012345678", createdAt: friday,
+				})
+				child := insertSessionFixture(t, db, sessionFixture{
+					source: attendance.SourcePostponed, parentID: parent, status: attendance.StatusAsking,
+					date: "2026-11-28", askMessageID: testAskMessageID, createdAt: friday.Add(time.Hour),
+				})
+				return []string{child}
+			},
+		},
+		{
 			name: "Saturday not posted yet",
 			arrange: func(t *testing.T, db *sql.DB) []string {
 				t.Helper()
@@ -392,6 +407,15 @@ func TestNextWake(t *testing.T) {
 				t.Helper()
 				insertNotification(t, db, pending("n1", now.Add(-time.Hour), now.Add(2*time.Hour)))
 				insertNotification(t, db, pending("n2", now.Add(-time.Minute), now.Add(time.Minute)))
+			},
+			want: now.Add(2 * time.Hour),
+		},
+		{
+			name: "notification ID breaks a creation time tie",
+			arrange: func(t *testing.T, db *sql.DB) {
+				t.Helper()
+				insertNotification(t, db, pending("n2", now, now.Add(time.Minute)))
+				insertNotification(t, db, pending("n1", now, now.Add(2*time.Hour)))
 			},
 			want: now.Add(2 * time.Hour),
 		},
