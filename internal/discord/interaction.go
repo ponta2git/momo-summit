@@ -37,7 +37,11 @@ func (c *Client) interactionEventHandler(ctx context.Context, onEvent EventHandl
 func (c *Client) toInteraction(ctx context.Context, raw disgodiscord.Interaction, receivedAt time.Time) (in Interaction, ok bool) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			c.logger().ErrorContext(ctx, "malformed discord interaction dropped")
+			logger := c.opts.Logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.ErrorContext(ctx, "malformed discord interaction dropped")
 			in, ok = Interaction{}, false
 		}
 	}()
@@ -70,24 +74,12 @@ func (c *Client) toInteraction(ctx context.Context, raw disgodiscord.Interaction
 	if ch := raw.Channel(); ch.MessageChannel != nil {
 		in.ChannelID = ch.ID().String()
 	}
-	// The member is present in guilds; the user only in direct messages.
-	if member := raw.Member(); member != nil {
-		in.UserID = member.User.ID.String()
-	} else {
-		in.UserID = raw.User().ID.String()
-	}
+	in.UserID = raw.User().ID.String()
 	in.ReceivedAt = receivedAt
 	in.interactionID = raw.ID()
 	in.applicationID = raw.ApplicationID()
 	in.token = raw.Token()
 	return in, true
-}
-
-func (c *Client) logger() *slog.Logger {
-	if c.opts.Logger != nil {
-		return c.opts.Logger
-	}
-	return slog.Default()
 }
 
 // DeferUpdate acknowledges a button interaction (deferred message update) on

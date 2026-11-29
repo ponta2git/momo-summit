@@ -31,12 +31,11 @@ type Client struct {
 // NewClient constructs a Discord Client with separated ack/normal REST clients,
 // default deny-all allowed_mentions, and a sanitized SDK slog logger.
 func NewClient(opts Options) (*Client, error) {
-	return newClient(opts, "")
+	return newClient(opts, nil)
 }
 
-// newClient lets tests point both REST clients at a local server; an empty
-// apiURL keeps disgo's default Discord API URL.
-func newClient(opts Options, apiURL string) (*Client, error) {
+// newClient lets tests inject an in-memory HTTP transport; nil uses net/http's default.
+func newClient(opts Options, transport http.RoundTripper) (*Client, error) {
 	guildID, err := snowflake.Parse(opts.GuildID)
 	if err != nil {
 		return nil, &Error{Op: "new_client", Kind: ErrorKindPrecondition}
@@ -56,23 +55,22 @@ func newClient(opts Options, apiURL string) (*Client, error) {
 
 	newREST := func(timeout time.Duration) rest.Rest {
 		httpClient := &http.Client{
-			Timeout: timeout,
+			Timeout:   timeout,
+			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
 		}
-		clientOpts := []rest.ClientConfigOpt{
+		client := rest.NewClient(
+			opts.Token,
 			rest.WithHTTPClient(httpClient),
 			rest.WithLogger(sdkLog),
 			rest.WithRateLimiterConfigOpts(
 				rest.WithMaxRetries(0),
 				rest.WithRateLimiterLogger(sdkLog),
 			),
-		}
-		if apiURL != "" {
-			clientOpts = append(clientOpts, rest.WithURL(apiURL))
-		}
-		return rest.New(rest.NewClient(opts.Token, clientOpts...), rest.WithDefaultAllowedMentions(deny))
+		)
+		return rest.New(client, rest.WithDefaultAllowedMentions(deny))
 	}
 
 	return &Client{

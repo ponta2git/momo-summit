@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,28 +41,43 @@ type fakeDiscordAPI struct {
 	errBody  string
 }
 
-func (f *fakeDiscordAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	raw, _ := io.ReadAll(r.Body)
+func (f *fakeDiscordAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 	rec := recordedRequest{method: r.Method, path: r.URL.Path}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &rec.body)
+	if r.Body != nil {
+		raw, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &rec.body)
+		}
 	}
 	f.mu.Lock()
 	f.requests = append(f.requests, rec)
 	status, errBody := f.status, f.errBody
 	f.mu.Unlock()
 
-	w.Header().Set("Content-Type", "application/json")
+	header := http.Header{"Content-Type": []string{"application/json"}}
 	if status != 0 {
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, errBody)
-		return
+		return &http.Response{
+			StatusCode: status,
+			Header:     header,
+			Body:       io.NopCloser(strings.NewReader(errBody)),
+			Request:    r,
+		}, nil
 	}
 	if strings.HasSuffix(r.URL.Path, "/callback") {
-		w.WriteHeader(http.StatusNoContent)
-		return
+		return &http.Response{
+			StatusCode: http.StatusNoContent,
+			Header:     header,
+			Body:       http.NoBody,
+			Request:    r,
+		}, nil
 	}
-	_, _ = io.WriteString(w, `{"id":"723456789012345678","channel_id":"`+testChannelID+`","content":""}`)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader(`{"id":"723456789012345678","channel_id":"` + testChannelID + `","content":""}`)),
+		Request:    r,
+	}, nil
 }
 
 func (f *fakeDiscordAPI) only(t *testing.T) recordedRequest {
@@ -86,16 +101,14 @@ func (f *fakeDiscordAPI) count() int {
 func newTestClient(t *testing.T) (*Client, *fakeDiscordAPI) {
 	t.Helper()
 	api := &fakeDiscordAPI{}
-	srv := httptest.NewServer(api)
-	t.Cleanup(srv.Close)
-	c, err := newClient(Options{ //nolint:gosec // fake token sent only to the local test server
+	c, err := newClient(Options{ //nolint:gosec // fake token sent only to the in-memory test transport
 		Token:            "CANARY_BOT_TOKEN",
 		GuildID:          testGuildID,
 		ChannelID:        testChannelID,
 		AllowedMemberIDs: []string{testMemberID, testOtherMemberID},
 		AckTimeout:       2 * time.Second,
 		SendTimeout:      2 * time.Second,
-	}, srv.URL)
+	}, api)
 	if err != nil {
 		t.Fatalf("newClient: %v", err)
 	}
@@ -186,12 +199,48 @@ func TestInteractionKeepsUnexpectedCommandOptionsForEntryValidation(t *testing.T
 	}
 }
 
+func TestInteractionConversionHandlesDMAndMalformedPayloads(t *testing.T) {
+	t.Parallel()
+	c := Client{opts: Options{Logger: slog.New(slog.DiscardHandler)}}
+
+	// A DM interaction carries "user" instead of "member" and omits "guild_id";
+	// it must still convert so entry validation rejects it with a private reply.
+	dm := decodeInteraction(t, []byte(`{
+  "id": "`+testInteractionID+`",
+  "application_id": "`+testAppID+`",
+  "type": 2,
+  "token": "`+testToken+`",
+  "version": 1,
+  "channel": {"id": "`+testChannelID+`", "type": 1},
+  "user": {"id": "`+testMemberID+`", "username": "member-a"},
+  "data": {"id": "1", "name": "status", "type": 1}
+}`))
+	in, ok := c.toInteraction(t.Context(), dm.Interaction, time.Now())
+	if !ok || in.GuildID != "" || in.UserID != testMemberID || in.CommandName != "status" {
+		t.Errorf("DM interaction = (%+v, %t), want status without guild_id", in, ok)
+	}
+
+	// Missing both "member" and "user" causes the SDK accessor to panic;
+	// toInteraction must drop it instead of crashing the Gateway read loop.
+	malformed := decodeInteraction(t, []byte(`{
+  "id": "`+testInteractionID+`",
+  "application_id": "`+testAppID+`",
+  "type": 2,
+  "token": "`+testToken+`",
+  "version": 1,
+  "data": {"id": "1", "name": "status", "type": 1}
+}`))
+	if _, ok := c.toInteraction(t.Context(), malformed.Interaction, time.Now()); ok {
+		t.Error("malformed interaction without user/member should be dropped")
+	}
+}
+
 func TestInteractionResponsesUseExplicitAllowedMentions(t *testing.T) {
 	t.Parallel()
 	c, api := newTestClient(t)
 	in := Interaction{interactionID: mustSnowflake(t, testInteractionID), applicationID: mustSnowflake(t, testAppID), token: testToken}
-	callbackPath := "/interactions/" + testInteractionID + "/" + testToken + "/callback"
-	webhookPath := "/webhooks/" + testAppID + "/" + testToken
+	callbackPath := "/api/v10/interactions/" + testInteractionID + "/" + testToken + "/callback"
+	webhookPath := "/api/v10/webhooks/" + testAppID + "/" + testToken
 
 	if err := c.DeferUpdate(t.Context(), in); err != nil {
 		t.Fatalf("DeferUpdate: %v", err)
@@ -285,7 +334,7 @@ func TestChannelMessagesCarryButtonsAndRosterMentions(t *testing.T) {
 		t.Errorf("message id = %q", id)
 	}
 	req := api.only(t)
-	if req.method != http.MethodPost || req.path != "/channels/"+testChannelID+"/messages" ||
+	if req.method != http.MethodPost || req.path != "/api/v10/channels/"+testChannelID+"/messages" ||
 		req.body["nonce"] != "nonce-1" || req.body["enforce_nonce"] != true {
 		t.Errorf("SendChannelMessage request = %+v", req)
 	}
@@ -302,7 +351,7 @@ func TestChannelMessagesCarryButtonsAndRosterMentions(t *testing.T) {
 		t.Fatalf("EditChannelMessage: %v", err)
 	}
 	req = api.only(t)
-	if req.method != http.MethodPatch || req.path != "/channels/"+testChannelID+"/messages/723456789012345678" {
+	if req.method != http.MethodPatch || req.path != "/api/v10/channels/"+testChannelID+"/messages/723456789012345678" {
 		t.Errorf("EditChannelMessage request = %+v", req)
 	}
 	assertButtonRow(t, req.body, buttons)
