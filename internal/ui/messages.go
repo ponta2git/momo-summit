@@ -61,22 +61,22 @@ func BusyMessage() discord.Message {
 
 // CommandOutcomeMessage renders the private result of /ask or a refused button.
 func CommandOutcomeMessage(kind attendance.OutcomeKind) discord.Message {
-	var content string
 	switch kind {
 	case attendance.OutcomeAccepted:
-		content = "本日分の出欠確認を受け付けました。"
+		return discord.Message{Content: "本日分の出欠確認を受け付けました。"}
 	case attendance.OutcomeRejectedConflict:
-		content = "本日分の募集がすでにあるか、進行中の募集があります。/status で確認してください。"
+		return discord.Message{Content: "本日分の募集がすでにあるか、進行中の募集があります。/status で確認してください。"}
 	case attendance.OutcomeRejectedNotFound, attendance.OutcomeRejectedNotActive:
-		content = "この募集の回答受付は終了しています。"
+		return discord.Message{Content: "この募集の回答受付は終了しています。"}
 	case attendance.OutcomeRejectedExpired:
-		content = "回答締切の 21:30 を過ぎています。"
+		return discord.Message{Content: "回答締切の 21:30 を過ぎています。"}
 	case attendance.OutcomeRejectedPendingMsg:
-		content = "募集の投稿を確定しています。少し待ってからもう一度お試しください。"
+		return discord.Message{Content: "募集の投稿を確定しています。少し待ってからもう一度お試しください。"}
 	case attendance.OutcomeRejectedStaleMsg:
-		content = "古い募集メッセージです。最新の募集から回答してください。"
-	case attendance.OutcomeUnavailable, attendance.OutcomeRejectedAlreadySet:
+		return discord.Message{Content: "古い募集メッセージです。最新の募集から回答してください。"}
+	case attendance.OutcomeRejectedAlreadySet:
 		return RejectMessage(RejectUnavailable)
+	default:
+		return discord.Message{Content: "この操作は受け付けられません。"}
 	}
-	return discord.Message{Content: content}
 }

@@ -2,6 +2,7 @@ package attendance_test
 
 import (
 	"testing"
+	"time"
 
 	"momo-summit/internal/attendance"
 )
@@ -75,5 +76,64 @@ func TestStartSlot(t *testing.T) {
 
 	if _, ok := attendance.StartSlot(attendance.Roster{}, nil); ok {
 		t.Error("StartSlot with an empty roster must not decide a slot")
+	}
+}
+
+func TestSessionCheckAnswer(t *testing.T) {
+	t.Parallel()
+
+	deadline := time.Date(2026, time.April, 24, 21, 30, 0, 0, attendance.JST)
+	before := deadline.Add(-time.Microsecond)
+
+	tests := []struct {
+		name      string
+		session   attendance.Session
+		now       time.Time
+		messageID string
+		want      attendance.OutcomeKind
+	}{
+		{
+			name:      "non-asking wins over expired and missing message",
+			session:   attendance.Session{Status: attendance.StatusCompleted, DeadlineAt: deadline},
+			now:       deadline,
+			messageID: "old",
+			want:      attendance.OutcomeRejectedNotActive,
+		},
+		{
+			name:      "exact deadline is expired before checking message",
+			session:   attendance.Session{Status: attendance.StatusAsking, DeadlineAt: deadline},
+			now:       deadline,
+			messageID: "old",
+			want:      attendance.OutcomeRejectedExpired,
+		},
+		{
+			name:      "unbound ask_message_id is pending",
+			session:   attendance.Session{Status: attendance.StatusAsking, DeadlineAt: deadline},
+			now:       before,
+			messageID: "1",
+			want:      attendance.OutcomeRejectedPendingMsg,
+		},
+		{
+			name:      "different message id is stale",
+			session:   attendance.Session{Status: attendance.StatusAsking, DeadlineAt: deadline, AskMessageID: "2"},
+			now:       before,
+			messageID: "1",
+			want:      attendance.OutcomeRejectedStaleMsg,
+		},
+		{
+			name:      "matching active session before deadline is accepted",
+			session:   attendance.Session{Status: attendance.StatusAsking, DeadlineAt: deadline, AskMessageID: "2"},
+			now:       before,
+			messageID: "2",
+			want:      attendance.OutcomeAccepted,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.session.CheckAnswer(tc.now, tc.messageID); got != tc.want {
+				t.Errorf("CheckAnswer = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }

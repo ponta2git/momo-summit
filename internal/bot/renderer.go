@@ -48,14 +48,17 @@ func (r *renderer) MarkDirty(id attendance.SessionID) {
 		return
 	}
 	r.mu.Lock()
-	if _, exists := r.dirty[id]; !exists {
+	_, exists := r.dirty[id]
+	if !exists {
 		r.dirty[id] = renderRetry{}
 	}
 	r.mu.Unlock()
 
-	select {
-	case r.notifyCh <- struct{}{}:
-	default:
+	if !exists {
+		select {
+		case r.notifyCh <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -81,7 +84,7 @@ func (r *renderer) Run(workCtx context.Context, stopCh <-chan struct{}) {
 		}
 		r.flushOnce(workCtx, false)
 		if next := r.nextRetry(); !next.IsZero() {
-			retryTimer.Reset(next.Sub(r.now()))
+			retryTimer.Reset(max(next.Sub(r.now()), 0))
 		} else {
 			retryTimer.Stop()
 		}

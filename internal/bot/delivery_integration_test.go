@@ -34,7 +34,7 @@ func TestOutboxHeadFailureAndProgress(t *testing.T) {
 		{name: "503 then reaches limit", first: &discord.Error{Kind: discord.ErrorKindTransient, HTTPStatus: http.StatusServiceUnavailable}, maxAttempts: 2},
 		{name: "forbidden", first: &discord.Error{Kind: discord.ErrorKindPermanent, HTTPStatus: http.StatusForbidden}, maxAttempts: 10},
 		{name: "undecodable payload", payload: `["bad"]`, maxAttempts: 10},
-		{name: "missing session", payload: `{"kind":"ask","session_id":"11111111-2222-4333-8444-555555555555"}`, maxAttempts: 10},
+		{name: "missing candidate date", payload: `{"kind":"ask","session_id":"11111111-2222-4333-8444-555555555555"}`, maxAttempts: 10},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

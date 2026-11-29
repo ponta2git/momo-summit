@@ -18,15 +18,13 @@ const (
 	// session. Select the head before considering its due time or payload.
 	queryWorkScheduleSQL = `
 SELECT timer.session_at, h.next_attempt_at, COALESCE(h.id, ''), COALESCE(h.dedupe_key, ''),
-       COALESCE(h.payload::text, ''), COALESCE(h.attempt_count, 0), COALESCE(h.max_attempts, 0),
-       COALESCE(s.candidate_date_iso::text, '')
+       COALESCE(h.payload::text, ''), COALESCE(h.attempt_count, 0), COALESCE(h.max_attempts, 0)
   FROM (SELECT (SELECT CASE status WHEN 'ASKING' THEN deadline_at ELSE reminder_at END
                   FROM public.sessions WHERE status IN ('ASKING', 'DECIDED')) AS session_at) AS timer
   LEFT JOIN (SELECT id, dedupe_key, payload, next_attempt_at, attempt_count, max_attempts
                FROM public.discord_notifications
               WHERE family = 'attendance' AND status = 'PENDING'
-              ORDER BY created_at, id LIMIT 1) AS h ON true
-  LEFT JOIN public.sessions AS s ON s.legacy_id = h.payload->>'session_id' AND s.id::text = s.legacy_id`
+              ORDER BY created_at, id LIMIT 1) AS h ON true`
 
 	// The recovery window includes rows created exactly 24 hours ago.
 	queryRecoverRecentFailedSQL = `
@@ -63,7 +61,7 @@ func (s *Store) LoadWorkSchedule(ctx context.Context) (attendance.WorkSchedule, 
 	var sessionAt, attemptAt sql.NullTime
 	var head attendance.OutboxItem
 	err := s.db.QueryRowContext(ctx, queryWorkScheduleSQL).Scan(&sessionAt, &attemptAt,
-		&head.ID, &head.DedupeKey, &head.PayloadJSON, &head.AttemptCount, &head.MaxAttempts, &head.AskDate)
+		&head.ID, &head.DedupeKey, &head.PayloadJSON, &head.AttemptCount, &head.MaxAttempts)
 	if err != nil {
 		return attendance.WorkSchedule{}, classifyError("load_work_schedule", err)
 	}
@@ -84,8 +82,12 @@ func requeueRecentFailed(ctx context.Context, tx *sql.Tx, now time.Time) (int, e
 
 // enqueueAsk stores the immutable inputs for the initial, unanswered post.
 // Public answers are accepted only after its Discord message ID is committed.
-func enqueueAsk(ctx context.Context, tx *sql.Tx, now time.Time, id string) error {
-	payload := attendance.NoticePayload{Kind: attendance.NoticeKindAsk, SessionID: attendance.SessionID(id)}
+func enqueueAsk(ctx context.Context, tx *sql.Tx, now time.Time, id string, date attendance.Date) error {
+	payload := attendance.NoticePayload{
+		Kind:          attendance.NoticeKindAsk,
+		SessionID:     attendance.SessionID(id),
+		CandidateDate: date.String(),
+	}
 	body, hash, err := payload.MarshalPayload()
 	if err != nil {
 		return err
@@ -109,12 +111,10 @@ func (s *Store) CompleteDelivery(ctx context.Context, now time.Time, in attendan
 	var out attendance.DeliveryConfirmOutcome
 	err := s.inTx(ctx, "complete_delivery", func(ctx context.Context, tx *sql.Tx) error {
 		var saved sql.NullString
-		var missing bool
 		if in.IsInitialAsk {
 			err := tx.QueryRowContext(ctx, `
 SELECT ask_message_id FROM public.sessions WHERE id = $1::uuid FOR UPDATE`, string(in.SessionID)).Scan(&saved)
-			missing = errors.Is(err, sql.ErrNoRows)
-			if err != nil && !missing {
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 		}
@@ -135,9 +135,6 @@ UPDATE public.discord_notifications
 		}
 		out.Kind = attendance.DeliveryConfirmed
 		if in.IsInitialAsk && !saved.Valid {
-			if missing {
-				return errors.New("initial ask session missing")
-			}
 			_, err = tx.ExecContext(ctx, `
 UPDATE public.sessions SET ask_message_id = $2::text, updated_at = $3::timestamptz
  WHERE id = $1::uuid AND ask_message_id IS NULL`, string(in.SessionID), in.MessageID, now)

@@ -110,13 +110,13 @@ func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *dis
 		if err != nil {
 			return new(r.rejection(ctx, in, ui.RejectInvalidButton))
 		}
-		if action.Kind == ui.CustomActionAsk {
+		if action.Kind == ui.CustomActionAsk && action.Choice != attendance.ChoiceAbsent {
 			answer := attendance.AnswerInput{
 				SessionLegacyID: action.SessionLegacyID, MessageID: in.MessageID,
 				Actor: attendance.MemberID(in.UserID), Choice: action.Choice,
 			}
-			return r.mutate(ctx, in, func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-				return r.engine.store.Answer(ctx, now, answer)
+			return r.mutate(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+				return r.engine.store.Answer(txCtx, now, answer)
 			})
 		}
 	case discord.InteractionKindCommand:
@@ -128,8 +128,8 @@ func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *dis
 			return new(r.statusReply(ctx, in))
 		}
 		if cmd == ui.CommandAsk {
-			return r.mutate(ctx, in, func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-				return r.engine.store.Ask(ctx, now, r.opts.ChannelID)
+			return r.mutate(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+				return r.engine.store.Ask(txCtx, now, r.opts.ChannelID)
 			})
 		}
 	}
@@ -144,7 +144,7 @@ func (r *router) mutate(ctx context.Context, in discord.Interaction, exec func(c
 	if !queued {
 		return new(ui.BusyMessage())
 	}
-	reply, _ := waitCommandReply(result, r.engine.Done(), r.opts.InteractionWaitTimeout)
+	reply := waitCommandReply(result, r.engine.Done(), r.opts.InteractionWaitTimeout)
 	if reply.busy {
 		return new(ui.BusyMessage())
 	}
@@ -216,26 +216,26 @@ func (r *router) logHealth(ctx context.Context, in discord.Interaction) {
 // waitCommandReply waits for an already-enqueued command result without
 // aborting prematurely on stopCh. When engineDone fires simultaneously with
 // replyCh, replyCh is drained non-blockingly so committed results are never lost.
-func waitCommandReply(replyCh <-chan commandReply, engineDone <-chan struct{}, waitTimeout time.Duration) (commandReply, bool) {
+func waitCommandReply(replyCh <-chan commandReply, engineDone <-chan struct{}, waitTimeout time.Duration) commandReply {
 	timer := time.NewTimer(waitTimeout)
 	defer timer.Stop()
 
 	select {
 	case res := <-replyCh:
-		return res, true
+		return res
 	case <-engineDone:
 		select {
 		case res := <-replyCh:
-			return res, true
+			return res
 		default:
-			return commandReply{restarting: true}, false
+			return commandReply{restarting: true}
 		}
 	case <-timer.C:
 		select {
 		case res := <-replyCh:
-			return res, true
+			return res
 		default:
-			return commandReply{err: context.DeadlineExceeded}, false
+			return commandReply{err: context.DeadlineExceeded}
 		}
 	}
 }

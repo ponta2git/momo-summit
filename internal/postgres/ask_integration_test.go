@@ -93,6 +93,11 @@ func TestAnswerValidatesLockedLegacySession(t *testing.T) {
 	answer(now, legacyID, testAskMessageID, attendance.OutcomeAccepted)
 	mustExec(t, db, "UPDATE public.sessions SET status = 'COMPLETED', ask_message_id = NULL")
 	answer(now.Add(time.Minute), legacyID, "old", attendance.OutcomeRejectedNotActive)
+	if _, err := store.Answer(t.Context(), now, attendance.AnswerInput{
+		SessionLegacyID: legacyID, MessageID: testAskMessageID, Actor: roster.Members[0].UserID, Choice: attendance.ChoiceAbsent,
+	}); err == nil {
+		t.Fatal("Answer accepted ChoiceAbsent")
+	}
 	view, ok, err := store.LoadSessionView(t.Context(), attendance.SessionID(id))
 	if err != nil || !ok || len(view.Responses) != 1 || !view.Responses[0].AnsweredAt.Equal(now) {
 		t.Fatalf("persisted responses = %+v, %v", view.Responses, err)

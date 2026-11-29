@@ -96,7 +96,6 @@ type OutboxItem struct {
 	NextAttemptAt time.Time
 	AttemptCount  int
 	MaxAttempts   int
-	AskDate       string // JST candidate date of the referenced ask session, empty if missing
 }
 
 // WorkSchedule contains the two database-backed sources of scheduler work.

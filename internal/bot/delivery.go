@@ -17,7 +17,7 @@ func (e *engine) deliver(ctx context.Context, item *attendance.OutboxItem) error
 	if err := json.Unmarshal([]byte(item.PayloadJSON), &payload); err != nil {
 		return e.recordFailure(ctx, item, "invalid_payload", true, 0)
 	}
-	msg, ok := ui.RenderInitialAsk(payload, item.AskDate, e.opts.Roster)
+	msg, ok := ui.RenderInitialAsk(payload, e.opts.Roster)
 	if !ok || item.DedupeKey != attendance.SessionDedupeKey(string(payload.SessionID), payload.Kind) {
 		return e.recordFailure(ctx, item, "invalid_payload", true, 0)
 	}

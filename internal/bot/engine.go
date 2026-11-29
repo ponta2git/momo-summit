@@ -114,16 +114,17 @@ func (e *engine) Run(workCtx context.Context, onReady func()) {
 
 	var wakeAt time.Time
 	// Startup recovery has completed before Run. M4/M6 add their due work here.
-	onReady()
+	if onReady != nil {
+		onReady()
+	}
 
 	defer func() {
 		// On drain, attempt one final confirmation if a Discord send already succeeded.
-		if e.pending != nil {
-			now := e.snapshotNow()
-			if _, err := e.store.CompleteDelivery(workCtx, now, *e.pending); err != nil {
+		if pending := e.pending; pending != nil {
+			if err := e.confirmPending(workCtx); err != nil {
 				e.log.WarnContext(workCtx, "pending delivery confirmation lost during drain",
-					slog.String("notification_id", e.pending.NotificationID),
-					slog.String("message_id", e.pending.MessageID),
+					slog.String("notification_id", pending.NotificationID),
+					slog.String("message_id", pending.MessageID),
 					slog.Any("error", err),
 				)
 			}
@@ -204,7 +205,12 @@ func (e *engine) runCycle(ctx context.Context) (next time.Time, err error) {
 		// must not keep the DB awake while waiting for the next outbox item.
 		work.SessionAt = time.Time{}
 	}
-	return work.NextWake(now), nil
+	next = work.NextWake(now)
+	if !next.After(now) {
+		// Prevent tight spin-loop against Neon when no progress occurred.
+		next = now.Add(e.opts.LoopBackoffInitial)
+	}
+	return next, nil
 }
 
 func (e *engine) confirmPending(ctx context.Context) error {

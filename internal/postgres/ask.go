@@ -38,7 +38,7 @@ ON CONFLICT DO NOTHING`
 			out.Kind = attendance.OutcomeRejectedConflict
 			return nil
 		}
-		if err := enqueueAsk(ctx, tx, now, id); err != nil {
+		if err := enqueueAsk(ctx, tx, now, id, date); err != nil {
 			return err
 		}
 		out.Kind = attendance.OutcomeAccepted
@@ -50,6 +50,10 @@ ON CONFLICT DO NOTHING`
 // Answer locks the session before checking its status, cutoff and canonical
 // post. Concurrent transitions and answers therefore see one committed order.
 func (s *Store) Answer(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error) {
+	if _, ok := in.Choice.Slot(); !ok {
+		return attendance.CommandOutcome{}, &Error{Op: "answer", Kind: ErrorKindInternal}
+	}
+
 	var out attendance.CommandOutcome
 	err := s.inTx(ctx, "answer", func(ctx context.Context, tx *sql.Tx) error {
 		var session attendance.Session
@@ -66,11 +70,6 @@ SELECT id::text, status, deadline_at, COALESCE(ask_message_id, '')
 		}
 		out.Kind = session.CheckAnswer(now, in.MessageID)
 		if out.Kind != attendance.OutcomeAccepted {
-			return nil
-		}
-		if _, ok := in.Choice.Slot(); !ok {
-			// Absence requires the separate confirmation flow.
-			out.Kind = attendance.OutcomeUnavailable
 			return nil
 		}
 		id, err := newCanonicalUUID()

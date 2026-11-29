@@ -113,9 +113,9 @@ func decidedFooter(s attendance.Session) string {
 }
 
 // RenderInitialAsk reconstructs a newly created session from its outbox
-// payload and persisted candidate date. No answers can exist until delivery binds the public message ID.
-func RenderInitialAsk(p attendance.NoticePayload, candidateDate string, roster attendance.Roster) (discord.Message, bool) {
-	date, err := attendance.ParseDate(candidateDate)
+// payload. No answers can exist until delivery binds the public message ID.
+func RenderInitialAsk(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
+	date, err := attendance.ParseDate(p.CandidateDate)
 	if err != nil || !isCanonicalUUID(string(p.SessionID)) || p.Kind != attendance.NoticeKindAsk {
 		return discord.Message{}, false
 	}
