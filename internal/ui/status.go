@@ -27,7 +27,7 @@ func RenderStatus(now time.Time, snap attendance.StatusSnapshot, roster attendan
 		)
 		lines = appendAnswerLines(lines, roster, active.Responses)
 	}
-	return ephemeral(strings.Join(lines, "\n"))
+	return discord.Message{Content: strings.Join(lines, "\n")}
 }
 
 func weeklyAskLabel(ws *attendance.WeeklySchedule, roster attendance.Roster) string {

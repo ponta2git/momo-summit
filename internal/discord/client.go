@@ -199,9 +199,6 @@ func (c *Client) CloseGateway(ctx context.Context) {
 // AllowedMentions, its buttons, and optional enforce_nonce deduplication.
 func (c *Client) SendChannelMessage(ctx context.Context, msg Message) (string, error) {
 	const op = "send_channel_message"
-	if msg.Ephemeral {
-		return "", &Error{Op: op, Kind: ErrorKindPermanent}
-	}
 	create, err := c.messageCreate(op, msg)
 	if err != nil {
 		return "", err
@@ -219,9 +216,6 @@ func (c *Client) SendChannelMessage(ctx context.Context, msg Message) (string, e
 // message with explicit AllowedMentions. A message without buttons clears them.
 func (c *Client) EditChannelMessage(ctx context.Context, messageID string, msg Message) error {
 	const op = "edit_channel_message"
-	if msg.Ephemeral {
-		return &Error{Op: op, Kind: ErrorKindPermanent}
-	}
 	id, err := snowflake.Parse(messageID)
 	if err != nil {
 		return &Error{Op: op, Kind: ErrorKindPermanent}

@@ -370,21 +370,6 @@ func TestChannelMessagesCarryButtonsAndRosterMentions(t *testing.T) {
 	assertNoMentions(t, req.body)
 }
 
-func TestChannelMessagesRefuseEphemeralContent(t *testing.T) {
-	t.Parallel()
-	c, api := newTestClient(t)
-	msg := Message{Content: "private reply", Ephemeral: true}
-	if _, err := c.SendChannelMessage(t.Context(), msg); !isKind(err, ErrorKindPermanent) {
-		t.Errorf("SendChannelMessage = %v, want permanent error", err)
-	}
-	if err := c.EditChannelMessage(t.Context(), "723456789012345678", msg); !isKind(err, ErrorKindPermanent) {
-		t.Errorf("EditChannelMessage = %v, want permanent error", err)
-	}
-	if n := api.count(); n != 0 {
-		t.Fatalf("made %d public requests with ephemeral content", n)
-	}
-}
-
 func TestBuildComponentsRejectsInvalidButtons(t *testing.T) {
 	t.Parallel()
 	valid := Button{CustomID: "x", Label: "x", Style: ButtonStylePrimary}

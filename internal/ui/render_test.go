@@ -103,9 +103,6 @@ func TestRenderAskMessageMatchesRequirementsLayout(t *testing.T) {
 			t.Errorf("button custom_id %q does not parse: %v", b.CustomID, err)
 		}
 	}
-	if msg.Ephemeral {
-		t.Error("the attendance message must be public")
-	}
 }
 
 func TestRenderAskMessageFooterAndButtons(t *testing.T) {
@@ -295,8 +292,8 @@ func TestRenderStatus(t *testing.T) {
 			if want := strings.Join(tc.want, "\n"); msg.Content != want {
 				t.Errorf("content =\n%s\nwant\n%s", msg.Content, want)
 			}
-			if !msg.Ephemeral || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) || len(msg.Buttons) != 0 {
-				t.Errorf("status reply must be ephemeral without mentions or buttons: %+v", msg)
+			if !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) || len(msg.Buttons) != 0 {
+				t.Errorf("status reply must have no mentions or buttons: %+v", msg)
 			}
 		})
 	}
@@ -311,8 +308,8 @@ func TestRejectMessages(t *testing.T) {
 	seen := map[string]ui.RejectReason{}
 	for _, reason := range reasons {
 		msg := ui.RejectMessage(reason)
-		if msg.Content == "" || !msg.Ephemeral || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) {
-			t.Errorf("%s: reject message %+v must be ephemeral text without mentions", reason, msg)
+		if msg.Content == "" || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) || len(msg.Buttons) != 0 {
+			t.Errorf("%s: reject message %+v must be plain text without mentions or buttons", reason, msg)
 		}
 		if prev, dup := seen[msg.Content]; dup {
 			t.Errorf("%s and %s share the text %q", reason, prev, msg.Content)
@@ -320,8 +317,8 @@ func TestRejectMessages(t *testing.T) {
 		seen[msg.Content] = reason
 	}
 	for _, msg := range []discord.Message{ui.TryAgainLaterMessage(), ui.UncertainOutcomeMessage(), ui.ReadFailedMessage()} {
-		if msg.Content == "" || !msg.Ephemeral || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) {
-			t.Errorf("message %+v must be ephemeral text without mentions", msg)
+		if msg.Content == "" || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) || len(msg.Buttons) != 0 {
+			t.Errorf("message %+v must be plain text without mentions or buttons", msg)
 		}
 	}
 }

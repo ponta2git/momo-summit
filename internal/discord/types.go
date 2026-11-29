@@ -40,13 +40,12 @@ type Button struct {
 }
 
 // Message defines an outbound Discord message, edit, or interaction response.
-// Channel sends and edits reject messages marked Ephemeral.
+// Whether an interaction response is ephemeral is determined by the Client method.
 type Message struct {
-	Content   string
-	Mentions  Mentions
-	Buttons   []Button
-	Nonce     string
-	Ephemeral bool
+	Content  string
+	Mentions Mentions
+	Buttons  []Button
+	Nonce    string
 }
 
 // CommandDef defines a guild slash command registered via bulk overwrite.
