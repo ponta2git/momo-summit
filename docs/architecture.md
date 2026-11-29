@@ -181,7 +181,7 @@ attendance ──► (stdlib ONLY)
 `signalCtx`（停止合図）と `workCtx`（処理中完了用）を分離し、Fly の `kill_timeout` 目安（[fly.toml](../fly.toml)）より短い総予算（具体値は [internal/config/tuning.go](../internal/config/tuning.go)）で段階的に閉じる。
 
 1. **受付停止**: `phaseDraining` へ遷移、`StopIdentify` で待機中 Identify を解除、`stopCh` を閉じる。
-2. **通常ドレイン**: 実行中の 1 単位・`renderer` の最終 1 周・実行中ハンドラの完了を待つ。ドレイン中に届く Interaction には再試行を案内し、engine・renderer の停止後、実行中ハンドラが 0 になった時点で Gateway からの受付を閉じる。
+2. **通常ドレイン**: 実行中の 1 単位・`renderer` の最終 1 周・実行中ハンドラの完了を待つ。`engine`・`renderer` の停止まではドレイン中に届く Interaction にも再試行を案内し、両者の停止後に新規ハンドラ受付を閉じて実行中ハンドラの完了を待つ。
 3. **強制収束**: 時間超過時は `workCtx` をキャンセルして短い猶予だけ待つ。
 4. **接続解放と終了**: `CloseGateway` を上限付き goroutine 待機で打ち切り（進行中 dial による予算超過を防止）、続いて `Store.Close` を上限付きで閉じてから `shutdown complete` を出力し、signal 経路なら 0、致命エラー経路なら該当非 0 コードを返す。
 

@@ -6,27 +6,31 @@ import (
 	"time"
 )
 
-func TestInteractionHandlersDrainAtIdle(t *testing.T) {
+func TestInteractionHandlersDrainClosesAdmissionAndWaitsForActive(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var handlers interactionHandlers
-		first, second := make(chan struct{}), make(chan struct{})
+		first := make(chan struct{})
 		handlers.start(func() { <-first })
-		drained := handlers.drain()
-		// An interaction arriving during drain can still get its private reply.
-		handlers.start(func() { <-second })
-		close(first)
+
+		drained := make(chan struct{})
+		go func() {
+			handlers.drain()
+			close(drained)
+		}()
+		synctest.Wait()
+
+		// Once drain begins, new handlers are dropped while active ones still finish.
+		handlers.start(func() { t.Error("handler started after drain began") })
 		synctest.Wait()
 		select {
 		case <-drained:
-			t.Fatal("drain finished while the second handler was active")
+			t.Fatal("drain finished while an active handler was still running")
 		default:
 		}
 
-		close(second)
+		close(first)
 		<-drained
-		handlers.start(func() { t.Error("handler started after drain finished") })
-		synctest.Wait()
 	})
 }
 

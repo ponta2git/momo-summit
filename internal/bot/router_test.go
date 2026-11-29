@@ -1,11 +1,13 @@
 package bot
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -402,7 +404,9 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 
 	reads := &fakeReads{snapshot: snap}
 	dc := &fakeDiscord{}
+	var logBuf bytes.Buffer
 	r := newTestRouter(phaseReady, reads, dc)
+	r.log = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	r.HandleInteraction(t.Context(), command("status"))
 
 	assertCalls(t, dc,
@@ -411,6 +415,15 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 	)
 	if len(reads.weeks) != 1 || reads.weeks[0] != week {
 		t.Errorf("snapshot weeks = %v, want [%s]", reads.weeks, week)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, `"msg":"status served"`) || !strings.Contains(logged, `"member_no":1`) {
+		t.Errorf("status log = %s, want status served with member_no=1", logged)
+	}
+	for _, secret := range []string{"423456789012345678", "メンバーB"} {
+		if strings.Contains(logged, secret) {
+			t.Errorf("status log leaked %q: %s", secret, logged)
+		}
 	}
 
 	// A failed read is reported to the caller instead of a stale state.
