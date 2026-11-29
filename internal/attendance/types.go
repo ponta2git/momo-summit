@@ -137,7 +137,7 @@ type Session struct {
 	ChannelID       string
 	AskMessageID    string
 	DeadlineAt      time.Time
-	DecidedStart    Slot
+	DecidedStartAt  *time.Time
 	ReminderAt      *time.Time
 	ReminderSentAt  *time.Time
 }
