@@ -23,16 +23,16 @@ func formatDateTime(t time.Time) string {
 	return formatDate(attendance.DateFromTime(t)) + " " + formatClock(t) + " JST"
 }
 
-// choiceLabel is the button label of a choice; ok is false for values that
-// are not one of the five buttons.
-func choiceLabel(c attendance.Choice) (string, bool) {
+// choiceLabel returns the display label of a choice, or unansweredLabel for an
+// unset or unrecognized choice.
+func choiceLabel(c attendance.Choice) string {
 	if slot, ok := c.Slot(); ok {
-		return string(slot), true
+		return string(slot)
 	}
 	if c == attendance.ChoiceAbsent {
-		return absentLabel, true
+		return absentLabel
 	}
-	return "", false
+	return unansweredLabel
 }
 
 const (
@@ -43,11 +43,7 @@ const (
 // appendAnswerLines lists every roster member's latest answer in roster order.
 func appendAnswerLines(lines []string, roster attendance.Roster, responses []attendance.Response) []string {
 	for _, m := range roster.Members {
-		label, ok := choiceLabel(attendance.MemberChoice(responses, m.UserID))
-		if !ok {
-			label = unansweredLabel
-		}
-		lines = append(lines, "- "+m.DisplayName+" : "+label)
+		lines = append(lines, "- "+m.DisplayName+" : "+choiceLabel(attendance.MemberChoice(responses, m.UserID)))
 	}
 	return lines
 }

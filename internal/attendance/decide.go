@@ -1,7 +1,5 @@
 package attendance
 
-import "slices"
-
 // Slot returns the start slot that a time choice stands for. ok is false for
 // ChoiceAbsent and for any value outside the five buttons.
 func (c Choice) Slot() (Slot, bool) {
@@ -24,7 +22,7 @@ func (c Choice) Slot() (Slot, bool) {
 // MemberChoice returns the member's answer, or the zero choice when unanswered.
 // A session has one persisted response per member of the fixed four-person roster.
 func MemberChoice(responses []Response, member MemberID) Choice {
-	for _, response := range slices.Backward(responses) {
+	for _, response := range responses {
 		if response.MemberID == member {
 			return response.Choice
 		}

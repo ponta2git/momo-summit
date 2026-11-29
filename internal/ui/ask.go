@@ -48,14 +48,13 @@ func RenderAskMessage(view attendance.SessionView, roster attendance.Roster) dis
 	disabled := s.Status != attendance.StatusAsking
 	buttons := make([]discord.Button, 0, len(askChoices))
 	for _, c := range askChoices {
-		label, _ := choiceLabel(c)
 		style := discord.ButtonStyleSecondary
 		if c == attendance.ChoiceAbsent {
 			style = discord.ButtonStyleDanger
 		}
 		buttons = append(buttons, discord.Button{
 			CustomID: FormatAskCustomID(s.LegacyID, c),
-			Label:    label,
+			Label:    choiceLabel(c),
 			Style:    style,
 			Disabled: disabled,
 		})
