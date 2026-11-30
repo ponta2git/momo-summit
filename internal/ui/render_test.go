@@ -195,6 +195,7 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 	runes := []rune("あ🙂<@!&>#*01AZ")
 	session := askingSession(t, "2026-04-24")
 	now := jst2026(time.April, 24, 20, 0)
+	stoppedAt := jst2026(time.April, 21, 20, 0)
 	week := attendance.WeekKeyFromTime(now)
 	payload := attendance.NoticePayload{SessionID: session.ID, CandidateDate: session.CandidateDate.String(), Kind: attendance.NoticeKindAsk}
 	for trial := range 256 {
@@ -213,11 +214,24 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 			roster.Members[i].UserID = attendance.MemberID(ids[i])
 			roster.Members[i].DisplayName = names[i]
 		}
+		actor := roster.Members[trial%len(roster.Members)]
 		view := attendance.SessionView{Session: session}
-		snap := attendance.StatusSnapshot{Week: week, ActiveSession: &view}
+		snap := attendance.StatusSnapshot{
+			Week: week,
+			WeeklySchedule: &attendance.WeeklySchedule{
+				WeekKey:    week,
+				DisabledAt: &stoppedAt,
+				DisabledBy: actor.UserID,
+			},
+			ActiveSession: &view,
+		}
 		initial, ok := ui.RenderInitialAsk(payload, roster)
 		if !ok {
 			t.Fatal("valid initial ask rejected")
+		}
+		statusMsg := ui.RenderStatus(now, snap, roster)
+		if !strings.Contains(statusMsg.Content, "停止済み（実行: "+actor.DisplayName+"）") {
+			t.Fatalf("private status seed=(%d,%d) trial=%d: missing weekly stop actor %q", seed1, seed2, trial, actor.DisplayName)
 		}
 		membersOnly := discord.MentionUsers(ids[:]...)
 		for _, tc := range []struct {
@@ -227,7 +241,7 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 		}{
 			{"initial ask", initial, membersOnly},
 			{"public ask", ui.RenderAskMessage(view, roster), membersOnly},
-			{"private status", ui.RenderStatus(now, snap, roster), discord.MentionNone()},
+			{"private status", statusMsg, discord.MentionNone()},
 		} {
 			if !reflect.DeepEqual(tc.msg.Mentions, tc.want) {
 				t.Fatalf("%s seed=(%d,%d) trial=%d names=%q: mentions=%+v, want %+v", tc.renderer, seed1, seed2, trial, names, tc.msg.Mentions, tc.want)

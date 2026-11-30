@@ -35,17 +35,23 @@ func TestJSTCalendarRoundTrips(t *testing.T) {
 				day := monday.AddDate(0, 0, i)
 				iso := day.Format(time.DateOnly)
 				date, err := attendance.ParseDate(iso)
-				if err != nil || date.String() != iso || !date.AtTime(0, 0).Equal(day) {
-					t.Fatalf("ParseDate(%q) = %q, %v; want midnight %s", iso, date, err, day)
+				if err != nil || date.String() != iso || !date.AtTime(0, 0).Equal(day) || date.Weekday() != day.Weekday() {
+					t.Fatalf("ParseDate(%q) = %q (weekday=%s), %v; want midnight %s", iso, date, date.Weekday(), err, day)
 				}
-				if got := attendance.DateFromTime(day.UTC()); got != date {
-					t.Fatalf("DateFromTime(%s) = %s, want %s", day.UTC(), got, iso)
-				}
-				if got := attendance.WeekKeyFromTime(day.UTC()); got != parsedWeek {
-					t.Fatalf("WeekKeyFromTime(%s) = %s, want %s", day.UTC(), got, key)
+				// Verify both the start (15:00 UTC prev day) and end (14:59:59.999999999 UTC same day) of the JST day.
+				for _, instant := range [...]time.Time{day.UTC(), day.Add(24*time.Hour - time.Nanosecond).UTC()} {
+					if got := attendance.DateFromTime(instant); got != date {
+						t.Fatalf("DateFromTime(%s) = %s, want %s", instant, got, iso)
+					}
+					if got := attendance.WeekKeyFromTime(instant); got != parsedWeek {
+						t.Fatalf("WeekKeyFromTime(%s) = %s, want %s", instant, got, key)
+					}
 				}
 				if got, want := date.AddDays(1).String(), day.AddDate(0, 0, 1).Format(time.DateOnly); got != want {
 					t.Fatalf("%s + 1 day = %s, want %s", date, got, want)
+				}
+				if got, want := date.AddDays(-1).String(), day.AddDate(0, 0, -1).Format(time.DateOnly); got != want {
+					t.Fatalf("%s - 1 day = %s, want %s", date, got, want)
 				}
 			}
 			week++

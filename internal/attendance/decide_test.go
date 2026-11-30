@@ -152,6 +152,7 @@ func TestSessionCheckAnswer(t *testing.T) {
 	}{
 		{"", "", attendance.OutcomeRejectedPendingMsg},
 		{"", "1", attendance.OutcomeRejectedPendingMsg},
+		{"1", "", attendance.OutcomeRejectedStaleMsg},
 		{"1", "2", attendance.OutcomeRejectedStaleMsg},
 		{"1", "1", attendance.OutcomeAccepted},
 	}
@@ -164,6 +165,7 @@ func TestSessionCheckAnswer(t *testing.T) {
 			status   attendance.Status
 			outcomes [3]attendance.OutcomeKind
 		}{
+			{attendance.Status(""), inactive},
 			{attendance.StatusAsking, [3]attendance.OutcomeKind{msg.beforeDeadline, expired, expired}},
 			{attendance.StatusDecided, inactive},
 			{attendance.StatusCompleted, inactive},

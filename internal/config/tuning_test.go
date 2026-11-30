@@ -12,10 +12,14 @@ func TestTuningBudgetBoundaries(t *testing.T) {
 
 	// Leave exactly the required capacity and time in each interacting budget.
 	edge := config.DefaultTuning()
+	edge.DBMaxIdleConns = edge.DBMaxOpenConns
 	edge.DBConnMaxIdle = time.Nanosecond
 	edge.DBReadConcurrency = edge.DBMaxOpenConns - 1
 	edge.DBLockTimeout = edge.DBStatementTimeout
 	edge.DBTxTimeout = edge.DBConnectTimeout + edge.DBStatementTimeout
+	edge.StartupRetryMax = edge.StartupRetryInitial
+	edge.LoopBackoffMax = edge.LoopBackoffInitial
+	edge.OutboxBackoffMax = edge.OutboxBackoffInitial
 	edge.DiscordAckTimeout = 3*time.Second - time.Nanosecond
 	delivery := edge.DBPeekTimeout + edge.DiscordSendTimeout + edge.DBTxTimeout
 	edge.CommandEnqueueDeadline = delivery
@@ -31,11 +35,15 @@ func TestTuningBudgetBoundaries(t *testing.T) {
 		name   string
 		change func(*config.Tuning)
 	}{
+		{"idle pool exceeds open pool", func(v *config.Tuning) { v.DBMaxIdleConns++ }},
 		{"idle connections never expire", func(v *config.Tuning) { v.DBConnMaxIdle = 0 }},
 		{"no reader capacity", func(v *config.Tuning) { v.DBReadConcurrency = 0 }},
 		{"no writer capacity", func(v *config.Tuning) { v.DBReadConcurrency++ }},
 		{"lock outlasts statement", func(v *config.Tuning) { v.DBLockTimeout++ }},
 		{"transaction cannot fit connect and statement", func(v *config.Tuning) { v.DBTxTimeout-- }},
+		{"startup retry max below initial", func(v *config.Tuning) { v.StartupRetryMax-- }},
+		{"loop backoff max below initial", func(v *config.Tuning) { v.LoopBackoffMax-- }},
+		{"outbox backoff max below initial", func(v *config.Tuning) { v.OutboxBackoffMax-- }},
 		{"ack reaches three seconds", func(v *config.Tuning) { v.DiscordAckTimeout++ }},
 		{"enqueue cannot fit a delivery", func(v *config.Tuning) { v.CommandEnqueueDeadline-- }},
 		{"interaction cannot fit enqueue and transaction", func(v *config.Tuning) { v.InteractionWaitTimeout-- }},

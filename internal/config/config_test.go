@@ -2,11 +2,13 @@ package config_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -195,9 +197,21 @@ func FuzzLoadRedactsInputs(f *testing.F) {
 	dsn := "postgres://user:" + marker + "@example.invalid/db"
 	f.Add(valid, dsn, marker)
 	f.Add(valid, "http://"+marker+"@example.invalid", marker)
+	f.Add(valid, "postgres://\x7f"+marker, marker)
 	f.Add(marker+" = '"+marker+"'\n"+valid, dsn, marker)
 	f.Add("[discord]\nguild_id = '"+marker, dsn, marker)
+	f.Add("[discord]\nguild_id = \"bad\"\nchannel_id = \"123\"\n[[members]]\nuser_id = \"bad\"\ndisplay_name = \""+strings.Repeat("あ", 33)+"\"\n", dsn, marker)
 	f.Add("", "", "")
+
+	allowedFields := []config.Field{
+		config.FieldNone, config.FieldDiscordToken, config.FieldDatabaseURL, config.FieldSummitConfigTOML,
+		config.FieldDiscordGuildID, config.FieldDiscordChannelID, config.FieldMembers,
+		config.FieldMemberUserID, config.FieldMemberDisplayName, config.FieldTuning,
+	}
+	allowedReasons := []config.Reason{
+		config.ReasonMissing, config.ReasonInvalid, config.ReasonSyntax, config.ReasonUnknownKey,
+		config.ReasonNotSnowflake, config.ReasonWrongCount, config.ReasonDuplicate, config.ReasonTooLong,
+	}
 
 	f.Fuzz(func(t *testing.T, document, databaseURL, token string) {
 		cfg, err := config.Load(mapLookup(map[string]string{
@@ -211,6 +225,16 @@ func FuzzLoadRedactsInputs(f *testing.F) {
 			if cfg.DiscordToken.Value() != strings.TrimSpace(token) || cfg.DatabaseURL.Value() != strings.TrimSpace(databaseURL) {
 				t.Fatal("accepted configuration did not retain the supplied credentials")
 			}
+			for _, formatted := range []string{
+				cfg.DiscordToken.String(),
+				fmt.Sprintf("%#v", cfg.DiscordToken),
+				cfg.DatabaseURL.String(),
+				fmt.Sprintf("%#v", cfg.DatabaseURL),
+			} {
+				if formatted != "[REDACTED]" {
+					t.Fatalf("secret formatted as %q, want [REDACTED]", formatted)
+				}
+			}
 			logger.InfoContext(t.Context(), "loaded", slog.Any("token", cfg.DiscordToken), slog.Any("dsn", cfg.DatabaseURL))
 			for _, fragment := range []string{`"token":"[REDACTED]"`, `"dsn":"[REDACTED]"`} {
 				if !strings.Contains(logBuf.String(), fragment) {
@@ -221,25 +245,90 @@ func FuzzLoadRedactsInputs(f *testing.F) {
 		}
 
 		cfgErr, ok := errors.AsType[*config.Error](err)
-		if !ok || len(cfgErr.Problems) == 0 || errors.Unwrap(err) != nil {
+		_, multiUnwrap := err.(interface{ Unwrap() []error })
+		if !ok || len(cfgErr.Problems) == 0 || errors.Unwrap(err) != nil || multiUnwrap {
 			t.Fatalf("want classified configuration problems without underlying diagnostics, got %T", err)
 		}
-		// Error and LogValue may report only known field/reason codes and a line number.
 		for _, p := range cfgErr.Problems {
-			if !slices.Contains([]config.Field{
-				config.FieldNone, config.FieldDiscordToken, config.FieldDatabaseURL, config.FieldSummitConfigTOML,
-				config.FieldDiscordGuildID, config.FieldDiscordChannelID, config.FieldMembers,
-				config.FieldMemberUserID, config.FieldMemberDisplayName, config.FieldTuning,
-			}, p.Field) || !slices.Contains([]config.Reason{
-				config.ReasonMissing, config.ReasonInvalid, config.ReasonSyntax, config.ReasonUnknownKey,
-				config.ReasonNotSnowflake, config.ReasonWrongCount, config.ReasonDuplicate, config.ReasonTooLong,
-			}, p.Reason) || p.Line < 0 {
+			if !slices.Contains(allowedFields, p.Field) || !slices.Contains(allowedReasons, p.Reason) || p.Line < 0 {
 				t.Fatal("configuration problem contains a field, reason or line outside the diagnostic contract")
 			}
 		}
+
+		// Verify Error() and JSON logs consist exclusively of allowlisted codes
+		// and line numbers, so arbitrary mutated inputs can never escape even
+		// when the initial marker is absent.
+		verifySanitizedConfigErrorText(t, err.Error(), allowedFields, allowedReasons)
+
 		logger.ErrorContext(t.Context(), "configuration invalid", slog.Any("problems", err))
+		verifySanitizedConfigLogJSON(t, logBuf.Bytes(), allowedFields, allowedReasons)
+
 		if strings.Contains(err.Error(), marker) || strings.Contains(logBuf.String(), marker) {
 			t.Fatal("input marker escaped into a configuration diagnostic")
 		}
 	})
+}
+
+func verifySanitizedConfigErrorText(t *testing.T, msg string, allowedFields []config.Field, allowedReasons []config.Reason) {
+	t.Helper()
+	rest, ok := strings.CutPrefix(msg, "configuration invalid: ")
+	if !ok || rest == "" {
+		t.Fatalf("error message outside sanitized format: %q", msg)
+	}
+	for part := range strings.SplitSeq(rest, "; ") {
+		tokens := strings.Split(part, ": ")
+		if len(tokens) == 0 || len(tokens) > 3 {
+			t.Fatalf("error clause %q outside sanitized format", part)
+		}
+		reason := config.Reason(tokens[len(tokens)-1])
+		if !slices.Contains(allowedReasons, reason) {
+			t.Fatalf("error clause %q contains non-allowlisted reason", part)
+		}
+		for _, prefix := range tokens[:len(tokens)-1] {
+			if lineText, isLine := strings.CutPrefix(prefix, "line "); isLine {
+				if n, err := strconv.Atoi(lineText); err != nil || n <= 0 {
+					t.Fatalf("error clause %q contains invalid line token", part)
+				}
+				continue
+			}
+			field := config.Field(prefix)
+			if field == config.FieldNone || !slices.Contains(allowedFields, field) {
+				t.Fatalf("error clause %q contains non-allowlisted field", part)
+			}
+		}
+	}
+}
+
+func verifySanitizedConfigLogJSON(t *testing.T, raw []byte, allowedFields []config.Field, allowedReasons []config.Reason) {
+	t.Helper()
+	var entry struct {
+		Problems map[string]map[string]any `json:"problems"`
+	}
+	if err := json.Unmarshal(raw, &entry); err != nil || len(entry.Problems) == 0 {
+		t.Fatalf("unmarshal sanitized config log: %v", err)
+	}
+	for _, item := range entry.Problems {
+		reasonRaw, hasReason := item["reason"]
+		reason, ok := reasonRaw.(string)
+		if !hasReason || !ok || !slices.Contains(allowedReasons, config.Reason(reason)) {
+			t.Fatalf("log problem missing allowlisted reason: %+v", item)
+		}
+		for k, v := range item {
+			switch k {
+			case "reason":
+			case "field":
+				field, ok := v.(string)
+				if !ok || config.Field(field) == config.FieldNone || !slices.Contains(allowedFields, config.Field(field)) {
+					t.Fatalf("log problem contains non-allowlisted field: %+v", item)
+				}
+			case "line":
+				n, ok := v.(float64)
+				if !ok || n <= 0 || n != float64(int(n)) {
+					t.Fatalf("log problem contains invalid line: %+v", item)
+				}
+			default:
+				t.Fatalf("log problem contains unexpected key %q", k)
+			}
+		}
+	}
 }
