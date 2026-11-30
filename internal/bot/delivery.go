@@ -21,10 +21,14 @@ func (e *engine) deliver(ctx context.Context, item *attendance.OutboxItem) error
 	if !ok || item.DedupeKey != payload.SessionKey() {
 		return e.recordFailure(ctx, item, "invalid_payload", true, 0)
 	}
-	if payload.Kind == attendance.NoticeKindReminder {
+	if payload.Kind == attendance.NoticeKindReminder && payload.StartAt != nil {
 		now := e.snapshotNow()
 		if !now.Before(*payload.StartAt) {
-			return e.store.CancelExpiredNotification(ctx, now, item.ID)
+			if err := e.store.CancelExpiredNotification(ctx, now, item.ID); err != nil {
+				return err
+			}
+			e.log.InfoContext(ctx, "expired reminder cancelled", slog.String("notification_id", item.ID))
+			return nil
 		}
 	}
 	msg.Nonce = attendance.DiscordNonce(item.ID)

@@ -433,11 +433,13 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 }
 
 type fakeEngineStore struct {
-	askFn      func(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
-	answerFn   func(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
-	scheduleFn func(ctx context.Context) (attendance.WorkSchedule, error)
-	completeFn func(ctx context.Context, now time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error)
-	failFn     func(ctx context.Context, now time.Time, in attendance.DeliveryFailure) error
+	askFn           func(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
+	answerFn        func(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
+	processDueFn    func(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error)
+	cancelExpiredFn func(ctx context.Context, now time.Time, id string) error
+	scheduleFn      func(ctx context.Context) (attendance.WorkSchedule, error)
+	completeFn      func(ctx context.Context, now time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error)
+	failFn          func(ctx context.Context, now time.Time, in attendance.DeliveryFailure) error
 }
 
 func (f *fakeEngineStore) Ask(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error) {
@@ -454,11 +456,17 @@ func (f *fakeEngineStore) Answer(ctx context.Context, now time.Time, in attendan
 	return attendance.CommandOutcome{}, nil
 }
 
-func (f *fakeEngineStore) ProcessDue(context.Context, time.Time, attendance.Roster) (attendance.DueOutcome, error) {
+func (f *fakeEngineStore) ProcessDue(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error) {
+	if f.processDueFn != nil {
+		return f.processDueFn(ctx, now, roster)
+	}
 	return attendance.DueOutcome{}, nil
 }
 
-func (f *fakeEngineStore) CancelExpiredNotification(context.Context, time.Time, string) error {
+func (f *fakeEngineStore) CancelExpiredNotification(ctx context.Context, now time.Time, id string) error {
+	if f.cancelExpiredFn != nil {
+		return f.cancelExpiredFn(ctx, now, id)
+	}
 	return nil
 }
 

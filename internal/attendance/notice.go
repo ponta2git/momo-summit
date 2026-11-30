@@ -70,7 +70,6 @@ type NoticePayload struct {
 	LegacyID      string              `json:"legacy_id,omitempty"`
 	WeekKey       string              `json:"week_key,omitempty"`
 	CandidateDate string              `json:"candidate_date,omitempty"`
-	StartSlot     Slot                `json:"start_slot,omitempty"`
 	StartAt       *time.Time          `json:"start_at,omitempty"`
 	CancelReason  CancelReason        `json:"cancel_reason,omitempty"`
 	ActorUserID   MemberID            `json:"actor_user_id,omitempty"`
@@ -78,13 +77,17 @@ type NoticePayload struct {
 	MentionAll    bool                `json:"mention_all,omitempty"`
 }
 
+// SessionLegacyID returns the external session ID used in dedupe keys and custom_ids.
+func (p NoticePayload) SessionLegacyID() string {
+	if p.LegacyID != "" {
+		return p.LegacyID
+	}
+	return string(p.SessionID)
+}
+
 // SessionKey identifies session notices across canonical and migrated IDs.
 func (p NoticePayload) SessionKey() string {
-	id := p.LegacyID
-	if id == "" {
-		id = string(p.SessionID)
-	}
-	return SessionDedupeKey(id, p.Kind)
+	return SessionDedupeKey(p.SessionLegacyID(), p.Kind)
 }
 
 // MarshalPayload encodes p to JSON text and computes its 64-char lowercase

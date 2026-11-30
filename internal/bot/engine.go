@@ -201,6 +201,9 @@ func (e *engine) runCycle(ctx context.Context) (next time.Time, dirty []attendan
 	now := e.snapshotNow()
 	if !work.SessionAt.IsZero() && !work.SessionAt.After(now) {
 		out, err := e.store.ProcessDue(ctx, now, e.opts.Roster)
+		if err == nil && len(out.DirtySessionIDs) > 0 {
+			e.log.InfoContext(ctx, "due session settled", slog.String("session_id", string(out.DirtySessionIDs[0])))
+		}
 		// Reload the schedule before delivering: the transition may have
 		// cancelled the previous head. A lost commit reply still needs a redraw.
 		return time.Time{}, out.DirtySessionIDs, err

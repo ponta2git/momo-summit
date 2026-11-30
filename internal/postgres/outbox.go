@@ -84,11 +84,11 @@ func requeueRecentFailed(ctx context.Context, tx *sql.Tx, now time.Time) (int, e
 func cancelClosedAsk(ctx context.Context, tx *sql.Tx, now time.Time, legacyID string) error {
 	_, err := tx.ExecContext(ctx, `
 UPDATE public.discord_notifications
-   SET status = 'CANCELLED', cancel_reason = 'session_closed',
+   SET status = 'CANCELLED', cancel_reason = $3::text,
        terminal_at = $2::timestamptz, updated_at = $2::timestamptz
  WHERE family = 'attendance' AND dedupe_key = $1::text
    AND (status = 'PENDING' OR (status = 'FAILED' AND purged_at IS NULL))`,
-		attendance.SessionDedupeKey(legacyID, attendance.NoticeKindAsk), now)
+		attendance.SessionDedupeKey(legacyID, attendance.NoticeKindAsk), now, string(attendance.NotificationCancelSessionClosed))
 	return err
 }
 

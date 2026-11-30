@@ -119,22 +119,26 @@ SELECT count(*) FILTER (WHERE dedupe_key=$1 AND status='PENDING'),
 func TestDeadlineClosesOnlyUnsentAsk(t *testing.T) {
 	t.Parallel()
 	now := nov2026(26, 21, 30)
-	for _, tc := range []notificationFixture{
-		{family: "attendance", status: "PENDING"},
-		{family: "attendance", status: "FAILED"},
-		{family: "attendance", status: "FAILED", purged: true},
-		{family: "attendance", status: "DELIVERED"},
-		{family: "result", status: "PENDING"},
+	for _, tc := range []struct {
+		name string
+		row  notificationFixture
+	}{
+		{"attendance PENDING", notificationFixture{family: "attendance", status: "PENDING"}},
+		{"attendance FAILED", notificationFixture{family: "attendance", status: "FAILED"}},
+		{"attendance FAILED purged", notificationFixture{family: "attendance", status: "FAILED", purged: true}},
+		{"attendance DELIVERED", notificationFixture{family: "attendance", status: "DELIVERED"}},
+		{"result PENDING", notificationFixture{family: "result", status: "PENDING"}},
 	} {
-		t.Run(tc.family+" "+tc.status, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store, db := newIntegrationStore(t)
 			id := askingWithAnswers(t, db, 3)
 			const legacy = "11111111-2222-4333-8444-555555555555"
 			mustExec(t, db, "UPDATE public.sessions SET legacy_id=$1, source='legacy'", legacy)
-			tc.id, tc.createdAt = legacy+":ask", now.Add(-time.Hour)
-			insertNotification(t, db, tc)
-			insertNotification(t, db, notificationFixture{id: id + ":ask", family: "attendance", status: "PENDING", createdAt: tc.createdAt})
+			row := tc.row
+			row.id, row.createdAt = legacy+":ask", now.Add(-time.Hour)
+			insertNotification(t, db, row)
+			insertNotification(t, db, notificationFixture{id: id + ":ask", family: "attendance", status: "PENDING", createdAt: row.createdAt})
 			before := snapshotNotifications(t, db)
 			out, err := store.ProcessDue(t.Context(), now, testRoster())
 			if err != nil || !slices.Equal(out.DirtySessionIDs, []attendance.SessionID{attendance.SessionID(id)}) {
@@ -152,17 +156,17 @@ func TestDeadlineClosesOnlyUnsentAsk(t *testing.T) {
 				t.Fatalf("unanswered created %d events and %d cancellation notices, %v", eventCount, notices, err)
 			}
 			after := snapshotNotifications(t, db)
-			if tc.family == "attendance" && !tc.purged && (tc.status == "PENDING" || tc.status == "FAILED") {
+			if row.family == "attendance" && !row.purged && (row.status == "PENDING" || row.status == "FAILED") {
 				var reason string
 				var at time.Time
-				err := db.QueryRowContext(t.Context(), "SELECT cancel_reason, terminal_at FROM public.discord_notifications WHERE id=$1 AND status='CANCELLED'", tc.id).Scan(&reason, &at)
+				err := db.QueryRowContext(t.Context(), "SELECT cancel_reason, terminal_at FROM public.discord_notifications WHERE id=$1 AND status='CANCELLED'", row.id).Scan(&reason, &at)
 				if err != nil || reason != "session_closed" || !at.Equal(now) {
 					t.Fatalf("cancelled ask = %s, %v, %v", reason, at, err)
 				}
-				delete(before, tc.id)
+				delete(before, row.id)
 			}
-			for key, row := range before {
-				if after[key] != row {
+			for key, prev := range before {
+				if after[key] != prev {
 					t.Fatalf("unrelated notification %s changed", key)
 				}
 			}

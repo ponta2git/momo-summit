@@ -12,31 +12,37 @@ import (
 // RenderNotice rebuilds a public post from immutable outbox inputs. The
 // allowlist is restricted to members still in the configured roster.
 func RenderNotice(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
-	if !isCanonicalUUID(string(p.SessionID)) {
+	if !isCanonicalUUID(string(p.SessionID)) || (p.LegacyID != "" && !isCanonicalUUID(p.LegacyID)) {
 		return discord.Message{}, false
 	}
 	switch p.Kind {
 	case attendance.NoticeKindAsk:
-		return RenderInitialAsk(p, roster)
+		return renderInitialAsk(p, roster)
 	case attendance.NoticeKindDecided, attendance.NoticeKindReminder:
 		return renderEventNotice(p, roster)
 	case attendance.NoticeKindCancelled:
-		var content string
-		switch p.CancelReason {
-		case attendance.CancelReasonDeadlineUnanswered:
-			content = "🛑 21:30 までに4人分の回答がそろわなかったため、今回はお流れです。"
-		case attendance.CancelReasonSaturdayCancelled:
-			content = "🛑 土曜回も予定がそろわなかったため、この回はお流れです。"
-		case attendance.CancelReasonNone, attendance.CancelReasonAbsent, attendance.CancelReasonManualCancelled:
-		}
-		if content == "" {
-			return discord.Message{}, false
-		}
-		ids := roster.UserIDs()
-		return discord.Message{Content: mentionLine(ids) + "\n" + content, Mentions: discord.MentionUsers(ids...)}, true
+		return renderCancelledNotice(p.CancelReason, roster)
 	case attendance.NoticeKindPostponed, attendance.NoticeKindManualCancelled, attendance.NoticeKindWeeklyAskDisabled:
+		return discord.Message{}, false
+	default:
+		return discord.Message{}, false
 	}
-	return discord.Message{}, false
+}
+
+func renderCancelledNotice(reason attendance.CancelReason, roster attendance.Roster) (discord.Message, bool) {
+	var content string
+	switch reason {
+	case attendance.CancelReasonDeadlineUnanswered:
+		content = "🛑 21:30 までに4人分の回答がそろわなかったため、今回はお流れです。"
+	case attendance.CancelReasonSaturdayCancelled:
+		content = "🛑 土曜回も予定がそろわなかったため、この回はお流れです。"
+	case attendance.CancelReasonNone, attendance.CancelReasonAbsent, attendance.CancelReasonManualCancelled:
+		return discord.Message{}, false
+	default:
+		return discord.Message{}, false
+	}
+	ids := roster.UserIDs()
+	return discord.Message{Content: mentionLine(ids) + "\n" + content, Mentions: discord.MentionUsers(ids...)}, true
 }
 
 func renderEventNotice(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
@@ -47,17 +53,14 @@ func renderEventNotice(p attendance.NoticePayload, roster attendance.Roster) (di
 	var allowed, answers []string
 	for _, participant := range p.Participants {
 		id := string(participant.MemberID)
-		if n, err := strconv.ParseUint(id, 10, 64); err != nil || n == 0 || slices.Contains(ids, id) {
+		if !isCanonicalSnowflake(id) || slices.Contains(ids, id) {
 			return discord.Message{}, false
 		}
 		ids = append(ids, id)
 		name := "<@" + id + ">"
-		for _, member := range roster.Members {
-			if participant.MemberID == member.UserID {
-				name = member.DisplayName
-				allowed = append(allowed, id)
-				break
-			}
+		if member, ok := findMember(roster, participant.MemberID); ok {
+			name = member.DisplayName
+			allowed = append(allowed, id)
 		}
 		if p.Kind == attendance.NoticeKindDecided {
 			slot, ok := participant.Choice.Slot()
@@ -72,7 +75,16 @@ func renderEventNotice(p attendance.NoticePayload, roster attendance.Roster) (di
 	if p.Kind == attendance.NoticeKindDecided {
 		content = "🎉 桃鉄1年勝負、開催です！\n\n開始: " + start + "\n回答内訳:\n" + strings.Join(answers, "\n")
 	}
-	return discord.Message{Content: mentionLine(ids) + "\n" + content, Mentions: discord.MentionUsers(allowed...)}, true
+	mentions := discord.MentionNone()
+	if len(allowed) > 0 {
+		mentions = discord.MentionUsers(allowed...)
+	}
+	return discord.Message{Content: mentionLine(ids) + "\n" + content, Mentions: mentions}, true
+}
+
+func isCanonicalSnowflake(s string) bool {
+	n, err := strconv.ParseUint(s, 10, 64)
+	return err == nil && n > 0 && strconv.FormatUint(n, 10) == s
 }
 
 func mentionLine(ids []string) string {

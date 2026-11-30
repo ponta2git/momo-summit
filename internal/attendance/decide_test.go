@@ -191,6 +191,7 @@ func TestSettleDueBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const sessionID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
 	const asking, decided, completed = attendance.StatusAsking, attendance.StatusDecided, attendance.StatusCompleted
 	const decisionPost, reminderPost, cancelPost = attendance.NoticeKindDecided, attendance.NoticeKindReminder, attendance.NoticeKindCancelled
 	deadline, start, reminder := date.AtTime(21, 30), date.AtTime(22, 0), date.AtTime(21, 45)
@@ -200,25 +201,27 @@ func TestSettleDueBoundaries(t *testing.T) {
 		now        time.Time
 		missing    bool
 		source     attendance.Source
+		wantOK     bool
 		wantStatus attendance.Status
 		notice     attendance.NoticeKind
 		reason     attendance.CancelReason
+		wantHeld   bool
 	}{
-		{"deadline just before", asking, deadline.Add(-time.Microsecond), false, attendance.SourceManual, asking, "", ""},
-		{"deadline exact", asking, deadline, false, attendance.SourceManual, decided, decisionPost, ""},
-		{"manual unanswered", asking, deadline, true, attendance.SourceManual, completed, cancelPost, attendance.CancelReasonDeadlineUnanswered},
-		{"postponed unanswered", asking, deadline, true, attendance.SourcePostponed, completed, cancelPost, attendance.CancelReasonSaturdayCancelled},
-		{"ten minutes to reminder", asking, date.AtTime(21, 35), false, attendance.SourceManual, decided, decisionPost, ""},
-		{"less than ten minutes", asking, date.AtTime(21, 35).Add(time.Microsecond), false, attendance.SourceManual, completed, decisionPost, ""},
-		{"reminder just before", decided, reminder.Add(-time.Microsecond), false, attendance.SourceManual, decided, "", ""},
-		{"reminder exact", decided, reminder, false, attendance.SourceManual, completed, reminderPost, ""},
-		{"start just before", decided, start.Add(-time.Microsecond), false, attendance.SourceManual, completed, reminderPost, ""},
-		{"start exact", decided, start, false, attendance.SourceManual, completed, "", ""},
-		{"already completed", completed, reminder, false, attendance.SourceManual, completed, "", ""},
+		{"deadline just before", asking, deadline.Add(-time.Microsecond), false, attendance.SourceManual, false, "", "", "", false},
+		{"deadline exact", asking, deadline, false, attendance.SourceManual, true, decided, decisionPost, "", false},
+		{"manual unanswered", asking, deadline, true, attendance.SourceManual, true, completed, cancelPost, attendance.CancelReasonDeadlineUnanswered, false},
+		{"postponed unanswered", asking, deadline, true, attendance.SourcePostponed, true, completed, cancelPost, attendance.CancelReasonSaturdayCancelled, false},
+		{"ten minutes to reminder", asking, date.AtTime(21, 35), false, attendance.SourceManual, true, decided, decisionPost, "", false},
+		{"less than ten minutes", asking, date.AtTime(21, 35).Add(time.Microsecond), false, attendance.SourceManual, true, completed, decisionPost, "", true},
+		{"reminder just before", decided, reminder.Add(-time.Microsecond), false, attendance.SourceManual, false, "", "", "", false},
+		{"reminder exact", decided, reminder, false, attendance.SourceManual, true, completed, reminderPost, "", true},
+		{"start just before", decided, start.Add(-time.Microsecond), false, attendance.SourceManual, true, completed, reminderPost, "", true},
+		{"start exact", decided, start, false, attendance.SourceManual, true, completed, "", "", true},
+		{"already completed", completed, reminder, false, attendance.SourceManual, false, "", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := attendance.Session{CandidateDate: date, Source: tc.source, Status: tc.status, DeadlineAt: deadline}
+			s := attendance.Session{ID: sessionID, LegacyID: string(sessionID), CandidateDate: date, Source: tc.source, Status: tc.status, DeadlineAt: deadline}
 			if tc.status == decided {
 				s.DecidedStartAt, s.ReminderAt = &start, &reminder
 			}
@@ -229,14 +232,259 @@ func TestSettleDueBoundaries(t *testing.T) {
 			if tc.missing {
 				v.Responses = v.Responses[:3]
 			}
-			next, notice := v.SettleDue(tc.now.UTC(), roster)
-			if next.Status != tc.wantStatus || notice != tc.notice || next.CancelReason != tc.reason {
-				t.Fatalf("status %s, notice %s, reason %s", next.Status, notice, next.CancelReason)
+			tr, ok := v.SettleDue(tc.now.UTC(), roster)
+			if ok != tc.wantOK {
+				t.Fatalf("ok = %t, want %t (transition %+v)", ok, tc.wantOK, tr)
 			}
-			wantRecorded := tc.status != completed && tc.wantStatus == completed && tc.reason == ""
-			if (next.ReminderSentAt != nil) != wantRecorded || (wantRecorded && !next.ReminderSentAt.Equal(tc.now)) {
-				t.Fatalf("reminder_sent_at = %v, want recorded at snapshot: %t", next.ReminderSentAt, wantRecorded)
+			if !ok {
+				return
+			}
+			var gotKind attendance.NoticeKind
+			if tr.Notice != nil {
+				gotKind = tr.Notice.Kind
+			}
+			if tr.Session.Status != tc.wantStatus || gotKind != tc.notice || tr.Session.CancelReason != tc.reason {
+				t.Fatalf("status %s, notice %s, reason %s", tr.Session.Status, gotKind, tr.Session.CancelReason)
+			}
+			if (len(tr.HeldParticipants) == attendance.FixedMemberCount) != tc.wantHeld {
+				t.Fatalf("held participants = %v, wantHeld=%t", tr.HeldParticipants, tc.wantHeld)
+			}
+			if (tr.Session.ReminderSentAt != nil) != tc.wantHeld ||
+				(tc.wantHeld && (!tr.Session.ReminderSentAt.Equal(tc.now) || tr.Session.ReminderSentAt.Location() != attendance.JST)) {
+				t.Fatalf("reminder_sent_at = %v, want JST snapshot: %t", tr.Session.ReminderSentAt, tc.wantHeld)
+			}
+			if tr.Notice != nil && tr.Notice.LegacyID != "" {
+				t.Fatalf("canonical session should omit legacy_id, got %q", tr.Notice.LegacyID)
 			}
 		})
+	}
+}
+
+// TestSettleDueExhaustive proves specification equivalence across the product
+// of session states, sources, answer completeness, all four start slots, and
+// critical deadline/reminder/start boundary instants using an independent oracle.
+func TestSettleDueExhaustive(t *testing.T) {
+	t.Parallel()
+	roster := fourMembers()
+	date, err := attendance.ParseDate("2026-11-27")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
+	const legacyID = "22222222-3333-4444-8555-666666666666"
+	deadline := time.Date(2026, time.November, 27, 21, 30, 0, 0, attendance.JST)
+
+	statuses := []attendance.Status{"", attendance.StatusAsking, attendance.StatusDecided, attendance.StatusCompleted, attendance.StatusPostponed, attendance.StatusSkipped}
+	sources := []attendance.Source{attendance.SourceManual, attendance.SourceWeeklyAuto, attendance.SourcePostponed, attendance.SourceLegacy}
+	slots := []struct {
+		choice   attendance.Choice
+		hour     int
+		minute   int
+		remHour  int
+		remMin   int
+		omitHour int
+		omitMin  int
+	}{
+		{attendance.ChoiceT2200, 22, 0, 21, 45, 21, 35},
+		{attendance.ChoiceT2230, 22, 30, 22, 15, 22, 5},
+		{attendance.ChoiceT2300, 23, 0, 22, 45, 22, 35},
+		{attendance.ChoiceT2330, 23, 30, 23, 15, 23, 5},
+	}
+	const (
+		answersAllTimed = iota
+		answersMissingOne
+		answersOneAbsent
+	)
+
+	for _, status := range statuses {
+		for _, source := range sources {
+			for _, slot := range slots {
+				startAt := time.Date(2026, time.November, 27, slot.hour, slot.minute, 0, 0, attendance.JST)
+				remAt := time.Date(2026, time.November, 27, slot.remHour, slot.remMin, 0, 0, attendance.JST)
+				omitBoundary := time.Date(2026, time.November, 27, slot.omitHour, slot.omitMin, 0, 0, attendance.JST)
+				instants := []time.Time{
+					deadline.Add(-time.Microsecond),
+					deadline,
+					omitBoundary,
+					omitBoundary.Add(time.Microsecond),
+					remAt.Add(-time.Microsecond),
+					remAt,
+					startAt.Add(-time.Microsecond),
+					startAt,
+				}
+				for _, answerCase := range []int{answersAllTimed, answersMissingOne, answersOneAbsent} {
+					if status == attendance.StatusDecided && answerCase != answersAllTimed {
+						continue
+					}
+					responses := []attendance.Response{
+						{MemberID: roster.Members[0].UserID, Choice: attendance.ChoiceT2200},
+						{MemberID: roster.Members[1].UserID, Choice: slot.choice},
+						{MemberID: roster.Members[2].UserID, Choice: attendance.ChoiceT2200},
+						{MemberID: roster.Members[3].UserID, Choice: attendance.ChoiceT2200},
+					}
+					switch answerCase {
+					case answersMissingOne:
+						responses = responses[:3]
+					case answersOneAbsent:
+						responses[2].Choice = attendance.ChoiceAbsent
+					}
+					for _, now := range instants {
+						s := attendance.Session{
+							ID: sessionID, LegacyID: legacyID, CandidateDate: date,
+							Source: source, Status: status, DeadlineAt: deadline,
+						}
+						if status == attendance.StatusDecided {
+							s.DecidedStartAt = new(startAt.UTC())
+							s.ReminderAt = new(remAt.UTC())
+						}
+						tr, ok := attendance.SessionView{Session: s, Responses: responses}.SettleDue(now.UTC(), roster)
+
+						// Independent oracle derived directly from docs/requirements.md.
+						var (
+							wantOK     bool
+							wantStatus attendance.Status
+							wantReason attendance.CancelReason
+							wantHeld   bool
+							wantNotice attendance.NoticeKind
+						)
+						switch status {
+						case attendance.StatusAsking:
+							if !now.Before(deadline) {
+								wantOK = true
+								switch {
+								case answerCase != answersAllTimed:
+									wantStatus = attendance.StatusCompleted
+									wantNotice = attendance.NoticeKindCancelled
+									wantReason = attendance.CancelReasonDeadlineUnanswered
+									if source == attendance.SourcePostponed {
+										wantReason = attendance.CancelReasonSaturdayCancelled
+									}
+								case now.After(omitBoundary):
+									wantStatus = attendance.StatusCompleted
+									wantHeld = true
+									wantNotice = attendance.NoticeKindDecided
+								default:
+									wantStatus = attendance.StatusDecided
+									wantNotice = attendance.NoticeKindDecided
+								}
+							}
+						case attendance.StatusDecided:
+							if !now.Before(remAt) {
+								wantOK = true
+								wantStatus = attendance.StatusCompleted
+								wantHeld = true
+								if now.Before(startAt) {
+									wantNotice = attendance.NoticeKindReminder
+								}
+							}
+						case "", attendance.StatusCompleted, attendance.StatusPostponed, attendance.StatusSkipped:
+						}
+
+						if ok != wantOK {
+							t.Fatalf("status=%s source=%s slot=%s answers=%d now=%s: ok=%t want %t",
+								status, source, slot.choice, answerCase, now.Format(time.RFC3339Nano), ok, wantOK)
+						}
+						if !ok {
+							continue
+						}
+						var gotNotice attendance.NoticeKind
+						if tr.Notice != nil {
+							gotNotice = tr.Notice.Kind
+						}
+						if tr.Session.Status != wantStatus || tr.Session.CancelReason != wantReason ||
+							gotNotice != wantNotice || (len(tr.HeldParticipants) == 4) != wantHeld {
+							t.Fatalf("status=%s source=%s slot=%s answers=%d now=%s: got (%s,%s,%s,held=%d) want (%s,%s,%s,held=%t)",
+								status, source, slot.choice, answerCase, now.Format(time.RFC3339Nano),
+								tr.Session.Status, tr.Session.CancelReason, gotNotice, len(tr.HeldParticipants),
+								wantStatus, wantReason, wantNotice, wantHeld)
+						}
+						if tr.Notice != nil {
+							if tr.Notice.LegacyID != legacyID || tr.Notice.SessionKey() != legacyID+":"+string(wantNotice) {
+								t.Fatalf("notice legacy key mismatch: %+v", tr.Notice)
+							}
+							if wantNotice == attendance.NoticeKindDecided && (tr.Notice.StartAt == nil || !tr.Notice.StartAt.Equal(startAt) || tr.Notice.StartAt.Location() != attendance.JST) {
+								t.Fatalf("decided notice start_at = %v, want %v in JST", tr.Notice.StartAt, startAt)
+							}
+							if wantNotice == attendance.NoticeKindReminder {
+								if tr.Notice.StartAt == nil || !tr.Notice.StartAt.Equal(startAt) || tr.Notice.StartAt.Location() != attendance.JST {
+									t.Fatalf("reminder notice start_at = %v, want %v in JST", tr.Notice.StartAt, startAt)
+								}
+								for _, p := range tr.Notice.Participants {
+									if p.Choice != "" {
+										t.Fatalf("reminder participant should omit choice: %+v", p)
+									}
+								}
+							}
+						}
+						if wantHeld && (tr.Session.ReminderSentAt == nil || !tr.Session.ReminderSentAt.Equal(now) || tr.Session.ReminderSentAt.Location() != attendance.JST) {
+							t.Fatalf("reminder_sent_at = %v, want %v in JST", tr.Session.ReminderSentAt, now)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSettleDueParticipantResolution(t *testing.T) {
+	t.Parallel()
+	date, err := attendance.ParseDate("2026-11-27")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := date.AtTime(22, 0)
+	reminder := date.AtTime(21, 45)
+	// Intentionally non-alphabetical user IDs to verify roster order is kept.
+	roster := attendance.Roster{Members: []attendance.Member{
+		{UserID: "60", Index: 0},
+		{UserID: "30", Index: 1},
+		{UserID: "50", Index: 2},
+		{UserID: "40", Index: 3},
+	}}
+	// Simulated ORDER BY m.user_id plus an unrelated migrated response.
+	responses := []attendance.Response{
+		{MemberID: "30", Choice: attendance.ChoiceT2200},
+		{MemberID: "40", Choice: attendance.ChoiceT2200},
+		{MemberID: "50", Choice: attendance.ChoiceT2200},
+		{MemberID: "60", Choice: attendance.ChoiceT2200},
+		{MemberID: "99", Choice: attendance.ChoiceT2330},
+	}
+	decided := attendance.Session{
+		ID: "11111111-2222-4333-8444-555555555555", CandidateDate: date,
+		Status: attendance.StatusDecided, DecidedStartAt: &start, ReminderAt: &reminder,
+	}
+
+	// Matching roster preserves config order and excludes extra response rows.
+	tr, ok := attendance.SessionView{Session: decided, Responses: responses}.SettleDue(reminder, roster)
+	wantOrder := []attendance.MemberID{"60", "30", "50", "40"}
+	if !ok || !slices.Equal(tr.HeldParticipants, wantOrder) {
+		t.Fatalf("roster order: ok=%t held=%v want %v", ok, tr.HeldParticipants, wantOrder)
+	}
+	if tr.Notice == nil || len(tr.Notice.Participants) != 4 || tr.Notice.Participants[0].MemberID != "60" {
+		t.Fatalf("reminder participants did not keep roster order: %+v", tr.Notice)
+	}
+
+	// If the roster changed while DECIDED, the 4 frozen responders are preserved.
+	rotated := attendance.Roster{Members: []attendance.Member{
+		{UserID: "70", Index: 0},
+		{UserID: "30", Index: 1},
+		{UserID: "50", Index: 2},
+		{UserID: "40", Index: 3},
+	}}
+	tr, ok = attendance.SessionView{Session: decided, Responses: responses[:4]}.SettleDue(reminder, rotated)
+	wantFrozen := []attendance.MemberID{"30", "40", "50", "60"}
+	if !ok || !slices.Equal(tr.HeldParticipants, wantFrozen) {
+		t.Fatalf("rotated roster: ok=%t held=%v want %v", ok, tr.HeldParticipants, wantFrozen)
+	}
+
+	// Corrupted DECIDED rows (missing timestamps or fewer than 4 timed responders) fail cleanly.
+	for name, bad := range map[string]attendance.SessionView{
+		"nil reminder_at":      {Session: attendance.Session{Status: attendance.StatusDecided, DecidedStartAt: &start}, Responses: responses[:4]},
+		"nil decided_start_at": {Session: attendance.Session{Status: attendance.StatusDecided, ReminderAt: &reminder}, Responses: responses[:4]},
+		"only three timed":     {Session: decided, Responses: responses[:3]},
+	} {
+		if _, ok := bad.SettleDue(reminder, roster); ok {
+			t.Errorf("%s: expected ok=false", name)
+		}
 	}
 }

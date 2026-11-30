@@ -44,7 +44,7 @@ func newRenderer(reads ReadStore, dc DiscordClient, opts Options) *renderer {
 }
 
 func (r *renderer) MarkDirty(id attendance.SessionID) {
-	if id == "" {
+	if r == nil || id == "" {
 		return
 	}
 	r.mu.Lock()

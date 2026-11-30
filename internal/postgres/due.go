@@ -30,32 +30,39 @@ SELECT id::text FROM public.sessions
 		// A separate READ COMMITTED statement sees answers that committed
 		// while the timer was waiting for the lock.
 		view, err := readSessionView(tx.QueryContext(ctx, querySessionByIDSQL, string(id)))
-		if err != nil {
+		if err != nil || view == nil {
 			return err
 		}
-		next, kind := view.SettleDue(now, roster)
-		prev := view.Session.Status
-		if next.Status == prev {
+		tr, ok := view.SettleDue(now, roster)
+		if !ok {
 			return &Error{Op: "invalid_due_session", Kind: ErrorKindInternal}
 		}
+		prev := view.Session.Status
 		n, err := execRowsAffected(ctx, tx, `
 UPDATE public.sessions
    SET status = $3::text, cancel_reason = NULLIF($4::text, ''), decided_start_at = $5::timestamptz,
        reminder_at = $6::timestamptz, reminder_sent_at = $7::timestamptz, updated_at = $8::timestamptz
  WHERE id = $1::uuid AND status = $2::text
    AND (CASE WHEN status = 'ASKING' THEN deadline_at ELSE reminder_at END) <= $8::timestamptz`,
-			string(id), string(prev), string(next.Status), string(next.CancelReason),
-			next.DecidedStartAt, next.ReminderAt, next.ReminderSentAt, now)
+			string(id), string(prev), string(tr.Session.Status), string(tr.Session.CancelReason),
+			tr.Session.DecidedStartAt, tr.Session.ReminderAt, tr.Session.ReminderSentAt, now)
 		if err != nil || n == 0 {
 			return err
 		}
 		if prev == attendance.StatusAsking {
-			if err := cancelClosedAsk(ctx, tx, now, next.LegacyID); err != nil {
+			if err := cancelClosedAsk(ctx, tx, now, tr.Session.LegacyID); err != nil {
 				return err
 			}
 		}
-		if err := recordDueOutcome(ctx, tx, now, *view, roster, next, kind); err != nil {
-			return err
+		if len(tr.HeldParticipants) > 0 {
+			if err := saveHeldEvent(ctx, tx, now, tr.Session, tr.HeldParticipants); err != nil {
+				return err
+			}
+		}
+		if tr.Notice != nil {
+			if err := enqueueNotice(ctx, tx, now, *tr.Notice); err != nil {
+				return err
+			}
 		}
 		// Retain the target even if the commit acknowledgement is lost.
 		out.DirtySessionIDs = []attendance.SessionID{id}
@@ -64,61 +71,7 @@ UPDATE public.sessions
 	return out, err
 }
 
-// recordDueOutcome writes only the history and notification required by this transition.
-func recordDueOutcome(ctx context.Context, tx *sql.Tx, now time.Time, view attendance.SessionView, roster attendance.Roster, next attendance.Session, kind attendance.NoticeKind) error {
-	p := attendance.NoticePayload{Kind: kind, SessionID: next.ID, StartAt: next.DecidedStartAt, CancelReason: next.CancelReason}
-	if next.LegacyID != string(next.ID) {
-		p.LegacyID = next.LegacyID
-	}
-	if next.CancelReason == attendance.CancelReasonNone {
-		p.Participants = eventParticipants(view, roster)
-		if len(p.Participants) != attendance.FixedMemberCount {
-			return &Error{Op: "held_event_participant_count", Kind: ErrorKindInternal}
-		}
-		if next.Status == attendance.StatusCompleted {
-			if err := saveHeldEvent(ctx, tx, now, next, p.Participants); err != nil {
-				return err
-			}
-		}
-	}
-	if kind == "" {
-		return nil
-	}
-	if kind == attendance.NoticeKindReminder {
-		for i := range p.Participants {
-			p.Participants[i].Choice = ""
-		}
-	}
-	return enqueueNotice(ctx, tx, now, p)
-}
-
-func eventParticipants(view attendance.SessionView, roster attendance.Roster) []attendance.NoticeParticipant {
-	if view.Session.Status == attendance.StatusDecided {
-		// Responses are frozen once ASKING closes. On recovery these same
-		// responders identify the participants independently of today's config.
-		var timed []attendance.NoticeParticipant
-		for _, r := range view.Responses {
-			if _, ok := r.Choice.Slot(); ok {
-				timed = append(timed, attendance.NoticeParticipant{MemberID: r.MemberID, Choice: r.Choice})
-			}
-		}
-		if len(timed) == attendance.FixedMemberCount {
-			return timed
-		}
-	}
-	// Use the same four answers and order as the deadline decision. This
-	// also excludes unrelated response rows on migrated sessions.
-	var participants []attendance.NoticeParticipant
-	for _, m := range roster.Members {
-		choice := attendance.MemberChoice(view.Responses, m.UserID)
-		if _, ok := choice.Slot(); ok {
-			participants = append(participants, attendance.NoticeParticipant{MemberID: m.UserID, Choice: choice})
-		}
-	}
-	return participants
-}
-
-func saveHeldEvent(ctx context.Context, tx *sql.Tx, now time.Time, session attendance.Session, participants []attendance.NoticeParticipant) error {
+func saveHeldEvent(ctx context.Context, tx *sql.Tx, now time.Time, session attendance.Session, participants []attendance.MemberID) error {
 	id, err := newCanonicalUUID()
 	if err != nil {
 		return err
@@ -130,9 +83,9 @@ VALUES ($1::uuid, $1::text, $2::uuid, $3::date, $4::timestamptz, $5::timestamptz
 	if err != nil {
 		return err
 	}
-	userIDs := make([]string, 0, len(participants))
-	for _, p := range participants {
-		userIDs = append(userIDs, string(p.MemberID))
+	userIDs := make([]string, len(participants))
+	for i, memberID := range participants {
+		userIDs[i] = string(memberID)
 	}
 	n, err := execRowsAffected(ctx, tx, `
 INSERT INTO public.held_event_participants (held_event_id, member_id, created_at)

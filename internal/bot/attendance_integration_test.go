@@ -220,6 +220,15 @@ func TestManualAskThroughGateway(t *testing.T) {
 		!strings.HasSuffix(posts[2].Content, "⏰ 15分後に開始です（23:00 開始）") {
 		t.Fatalf("public posts: %+v", posts)
 	}
+	var heldEvents, participants int
+	err = db.QueryRowContext(ctx, `
+SELECT count(DISTINCT e.id), count(p.member_id)
+  FROM public.held_events AS e
+  JOIN public.held_event_participants AS p ON p.held_event_id = e.id
+ WHERE e.session_id = $1::uuid`, string(view.Session.ID)).Scan(&heldEvents, &participants)
+	if err != nil || heldEvents != 1 || participants != attendance.FixedMemberCount {
+		t.Fatalf("held_events=%d participants=%d err=%v", heldEvents, participants, err)
+	}
 }
 
 func TestStartupSettlesOverdueAskBeforeDelivery(t *testing.T) {
