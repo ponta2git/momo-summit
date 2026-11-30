@@ -80,14 +80,19 @@ func requeueRecentFailed(ctx context.Context, tx *sql.Tx, now time.Time) (int, e
 	return execRowsAffected(ctx, tx, queryRecoverRecentFailedSQL, now, now.Add(-attendance.StartupFailedRecoveryWindow))
 }
 
-// enqueueAsk stores the immutable inputs for the initial, unanswered post.
-// Public answers are accepted only after its Discord message ID is committed.
-func enqueueAsk(ctx context.Context, tx *sql.Tx, now time.Time, id string, date attendance.Date) error {
-	payload := attendance.NoticePayload{
-		Kind:          attendance.NoticeKindAsk,
-		SessionID:     attendance.SessionID(id),
-		CandidateDate: date.String(),
-	}
+// cancelClosedAsk retires only the unsent recruitment post for this session.
+func cancelClosedAsk(ctx context.Context, tx *sql.Tx, now time.Time, legacyID string) error {
+	_, err := tx.ExecContext(ctx, `
+UPDATE public.discord_notifications
+   SET status = 'CANCELLED', cancel_reason = 'session_closed',
+       terminal_at = $2::timestamptz, updated_at = $2::timestamptz
+ WHERE family = 'attendance' AND dedupe_key = $1::text
+   AND (status = 'PENDING' OR (status = 'FAILED' AND purged_at IS NULL))`,
+		attendance.SessionDedupeKey(legacyID, attendance.NoticeKindAsk), now)
+	return err
+}
+
+func enqueueNotice(ctx context.Context, tx *sql.Tx, now time.Time, payload attendance.NoticePayload) error {
 	body, hash, err := payload.MarshalPayload()
 	if err != nil {
 		return err
@@ -101,7 +106,7 @@ INSERT INTO public.discord_notifications (id, family, kind, dedupe_key, payload,
                                           status, next_attempt_at, created_at, updated_at)
 VALUES ($1::text, 'attendance', 'send_message', $2::text, $3::jsonb, $4::text,
         'PENDING', $5::timestamptz, $5::timestamptz, $5::timestamptz)`
-	_, err = tx.ExecContext(ctx, insert, noticeID.String(), attendance.SessionDedupeKey(id, payload.Kind), body, hash, now)
+	_, err = tx.ExecContext(ctx, insert, noticeID.String(), payload.SessionKey(), body, hash, now)
 	return err
 }
 

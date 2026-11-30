@@ -17,9 +17,15 @@ func (e *engine) deliver(ctx context.Context, item *attendance.OutboxItem) error
 	if err := json.Unmarshal([]byte(item.PayloadJSON), &payload); err != nil {
 		return e.recordFailure(ctx, item, "invalid_payload", true, 0)
 	}
-	msg, ok := ui.RenderInitialAsk(payload, e.opts.Roster)
-	if !ok || item.DedupeKey != attendance.SessionDedupeKey(string(payload.SessionID), payload.Kind) {
+	msg, ok := ui.RenderNotice(payload, e.opts.Roster)
+	if !ok || item.DedupeKey != payload.SessionKey() {
 		return e.recordFailure(ctx, item, "invalid_payload", true, 0)
+	}
+	if payload.Kind == attendance.NoticeKindReminder {
+		now := e.snapshotNow()
+		if !now.Before(*payload.StartAt) {
+			return e.store.CancelExpiredNotification(ctx, now, item.ID)
+		}
 	}
 	msg.Nonce = attendance.DiscordNonce(item.ID)
 	sendCtx, cancel := context.WithTimeout(ctx, e.opts.DiscordSendTimeout)
@@ -31,7 +37,7 @@ func (e *engine) deliver(ctx context.Context, item *attendance.OutboxItem) error
 		}
 		return e.recordFailure(ctx, item, "unconfirmed_send", false, 0)
 	}
-	e.pending = &attendance.DeliveryConfirm{NotificationID: item.ID, SessionID: payload.SessionID, MessageID: messageID, IsInitialAsk: true}
+	e.pending = &attendance.DeliveryConfirm{NotificationID: item.ID, SessionID: payload.SessionID, MessageID: messageID, IsInitialAsk: payload.Kind == attendance.NoticeKindAsk}
 	return e.confirmPending(ctx)
 }
 

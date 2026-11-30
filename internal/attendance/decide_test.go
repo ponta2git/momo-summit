@@ -183,3 +183,60 @@ func TestSessionCheckAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestSettleDueBoundaries(t *testing.T) {
+	t.Parallel()
+	roster := fourMembers()
+	date, err := attendance.ParseDate("2026-11-27")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const asking, decided, completed = attendance.StatusAsking, attendance.StatusDecided, attendance.StatusCompleted
+	const decisionPost, reminderPost, cancelPost = attendance.NoticeKindDecided, attendance.NoticeKindReminder, attendance.NoticeKindCancelled
+	deadline, start, reminder := date.AtTime(21, 30), date.AtTime(22, 0), date.AtTime(21, 45)
+	for _, tc := range []struct {
+		name       string
+		status     attendance.Status
+		now        time.Time
+		missing    bool
+		source     attendance.Source
+		wantStatus attendance.Status
+		notice     attendance.NoticeKind
+		reason     attendance.CancelReason
+	}{
+		{"deadline just before", asking, deadline.Add(-time.Microsecond), false, attendance.SourceManual, asking, "", ""},
+		{"deadline exact", asking, deadline, false, attendance.SourceManual, decided, decisionPost, ""},
+		{"manual unanswered", asking, deadline, true, attendance.SourceManual, completed, cancelPost, attendance.CancelReasonDeadlineUnanswered},
+		{"postponed unanswered", asking, deadline, true, attendance.SourcePostponed, completed, cancelPost, attendance.CancelReasonSaturdayCancelled},
+		{"ten minutes to reminder", asking, date.AtTime(21, 35), false, attendance.SourceManual, decided, decisionPost, ""},
+		{"less than ten minutes", asking, date.AtTime(21, 35).Add(time.Microsecond), false, attendance.SourceManual, completed, decisionPost, ""},
+		{"reminder just before", decided, reminder.Add(-time.Microsecond), false, attendance.SourceManual, decided, "", ""},
+		{"reminder exact", decided, reminder, false, attendance.SourceManual, completed, reminderPost, ""},
+		{"start just before", decided, start.Add(-time.Microsecond), false, attendance.SourceManual, completed, reminderPost, ""},
+		{"start exact", decided, start, false, attendance.SourceManual, completed, "", ""},
+		{"already completed", completed, reminder, false, attendance.SourceManual, completed, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := attendance.Session{CandidateDate: date, Source: tc.source, Status: tc.status, DeadlineAt: deadline}
+			if tc.status == decided {
+				s.DecidedStartAt, s.ReminderAt = &start, &reminder
+			}
+			v := attendance.SessionView{Session: s}
+			for _, m := range roster.Members {
+				v.Responses = append(v.Responses, attendance.Response{MemberID: m.UserID, Choice: attendance.ChoiceT2200})
+			}
+			if tc.missing {
+				v.Responses = v.Responses[:3]
+			}
+			next, notice := v.SettleDue(tc.now.UTC(), roster)
+			if next.Status != tc.wantStatus || notice != tc.notice || next.CancelReason != tc.reason {
+				t.Fatalf("status %s, notice %s, reason %s", next.Status, notice, next.CancelReason)
+			}
+			wantRecorded := tc.status != completed && tc.wantStatus == completed && tc.reason == ""
+			if (next.ReminderSentAt != nil) != wantRecorded || (wantRecorded && !next.ReminderSentAt.Equal(tc.now)) {
+				t.Fatalf("reminder_sent_at = %v, want recorded at snapshot: %t", next.ReminderSentAt, wantRecorded)
+			}
+		})
+	}
+}

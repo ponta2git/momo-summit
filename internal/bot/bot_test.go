@@ -122,7 +122,7 @@ func TestEngineDeliverPendingConfirmAndDrain(t *testing.T) {
 	e := newEngine(store, dc, nil, opts)
 
 	// First cycle sends to Discord once, keeps pending in memory when DB confirm fails.
-	if _, err := e.runCycle(t.Context()); err == nil {
+	if _, _, err := e.runCycle(t.Context()); err == nil {
 		t.Fatal("expected confirm error")
 	}
 	if e.pending == nil || e.pending.MessageID != "1" || len(dc.recorded()) != 1 {
@@ -130,7 +130,7 @@ func TestEngineDeliverPendingConfirmAndDrain(t *testing.T) {
 	}
 
 	// Second cycle retries only DB confirmation without re-sending to Discord.
-	if _, err := e.runCycle(t.Context()); err == nil {
+	if _, _, err := e.runCycle(t.Context()); err == nil {
 		t.Fatal("expected second confirm error")
 	}
 	if len(dc.recorded()) != 1 || len(confirms) != 2 {

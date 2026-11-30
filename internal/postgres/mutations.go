@@ -22,11 +22,6 @@ func (s *Store) ConfirmCancelWeek(_ context.Context, _ time.Time, _ attendance.C
 	return attendance.CommandOutcome{}, ErrNotImplemented
 }
 
-// ProcessDue settles due ASKING deadlines and due DECIDED reminders atomically.
-func (s *Store) ProcessDue(_ context.Context, _ time.Time) (attendance.DueOutcome, error) {
-	return attendance.DueOutcome{}, ErrNotImplemented
-}
-
 // EnsureWeeklyAsk creates Friday's weekly auto-ask when within Fri 08:00-21:30 JST and eligible.
 func (s *Store) EnsureWeeklyAsk(_ context.Context, _ time.Time) (attendance.WeeklyAskOutcome, error) {
 	return attendance.WeeklyAskOutcome{}, ErrNotImplemented

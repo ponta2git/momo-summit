@@ -62,3 +62,34 @@ func (s Session) CheckAnswer(now time.Time, messageID string) OutcomeKind {
 		return OutcomeAccepted
 	}
 }
+
+// SettleDue applies the deadline or reminder to the locked session's answers.
+// The returned status changes only when a timer is due. A completed event
+// can have no notification when recovery takes place at or after its start.
+func (v SessionView) SettleDue(now time.Time, roster Roster) (Session, NoticeKind) {
+	s := v.Session
+	if s.Status == StatusAsking && !now.Before(s.DeadlineAt) {
+		slot, ok := StartSlot(roster, v.Responses)
+		if !ok {
+			s.Status, s.CancelReason = StatusCompleted, CancelReasonDeadlineUnanswered
+			if s.Source == SourcePostponed {
+				s.CancelReason = CancelReasonSaturdayCancelled
+			}
+			return s, NoticeKindCancelled
+		}
+		s.DecidedStartAt = new(StartTimeOf(s.CandidateDate, slot))
+		s.ReminderAt = new(ReminderOf(s.CandidateDate, slot))
+		s.Status = StatusDecided
+		if s.ReminderAt.Sub(now) < ReminderOmitThreshold {
+			s.Status, s.ReminderSentAt = StatusCompleted, &now
+		}
+		return s, NoticeKindDecided
+	}
+	if s.Status == StatusDecided && s.ReminderAt != nil && !now.Before(*s.ReminderAt) && s.DecidedStartAt != nil {
+		s.Status, s.ReminderSentAt = StatusCompleted, &now
+		if now.Before(*s.DecidedStartAt) {
+			return s, NoticeKindReminder
+		}
+	}
+	return s, ""
+}

@@ -452,3 +452,38 @@ func TestParseCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderEventNotices(t *testing.T) {
+	t.Parallel()
+	roster := testRoster()
+	start := jst2026(time.April, 24, 23, 0).UTC()
+	p := attendance.NoticePayload{SessionID: testSessionID, Kind: attendance.NoticeKindDecided, StartAt: &start}
+	for i, c := range []attendance.Choice{attendance.ChoiceT2230, attendance.ChoiceT2300, attendance.ChoiceT2200, attendance.ChoiceT2230} {
+		p.Participants = append(p.Participants, attendance.NoticeParticipant{MemberID: roster.Members[i].UserID, Choice: c})
+	}
+	const prefix = "<@323456789012345678> <@423456789012345678> <@523456789012345678> <@623456789012345678>\n"
+	check := func(want string) {
+		t.Helper()
+		msg, ok := ui.RenderNotice(p, roster)
+		if !ok || msg.Content != prefix+want || len(msg.Buttons) != 0 || !reflect.DeepEqual(msg.Mentions, discord.MentionUsers(roster.UserIDs()...)) {
+			t.Fatalf("notice %+v, %t, want %q with four mentions", msg, ok, want)
+		}
+	}
+	check("🎉 桃鉄1年勝負、開催です！\n\n開始: 23:00\n回答内訳:\n- メンバーA : 22:30\n- メンバーB : 23:00\n- メンバーC : 22:00\n- メンバーD : 22:30")
+	p.Kind = attendance.NoticeKindReminder
+	check("⏰ 15分後に開始です（23:00 開始）")
+	// Delayed delivery cannot ping a replacement for one of the original four.
+	changed := testRoster()
+	changed.Members[0].UserID = "723456789012345678"
+	if msg, ok := ui.RenderNotice(p, changed); !ok || !reflect.DeepEqual(msg.Mentions, discord.MentionUsers(roster.UserIDs()[1:]...)) {
+		t.Fatalf("mentions after roster change: %+v, %t", msg.Mentions, ok)
+	}
+	p.Participants[0].MemberID = p.Participants[1].MemberID
+	if _, ok := ui.RenderNotice(p, roster); ok {
+		t.Fatal("rendered a reminder with duplicated participants")
+	}
+	p = attendance.NoticePayload{SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonDeadlineUnanswered}
+	check("🛑 21:30 までに4人分の回答がそろわなかったため、今回はお流れです。")
+	p.CancelReason = attendance.CancelReasonSaturdayCancelled
+	check("🛑 土曜回も予定がそろわなかったため、この回はお流れです。")
+}

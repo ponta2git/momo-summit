@@ -54,20 +54,37 @@ func WeeklyDisabledDedupeKey(week WeekKey) string {
 	return week.String() + ":" + string(NoticeKindWeeklyAskDisabled)
 }
 
+// NoticeParticipant identifies a recipient at confirmation. Only the decision
+// announcement includes the selected time for its answer breakdown.
+type NoticeParticipant struct {
+	MemberID MemberID `json:"member_id"`
+	Choice   Choice   `json:"choice,omitempty"`
+}
+
 // NoticePayload is the minimal JSON payload stored in discord_notifications.payload.
 // Rendered prose and display names are intentionally excluded and built from
 // persisted state + Roster at delivery time.
 type NoticePayload struct {
-	Kind          NoticeKind   `json:"kind"`
-	SessionID     SessionID    `json:"session_id,omitempty"`
-	LegacyID      string       `json:"legacy_id,omitempty"`
-	WeekKey       string       `json:"week_key,omitempty"`
-	CandidateDate string       `json:"candidate_date,omitempty"`
-	StartSlot     Slot         `json:"start_slot,omitempty"`
-	StartAt       *time.Time   `json:"start_at,omitempty"`
-	CancelReason  CancelReason `json:"cancel_reason,omitempty"`
-	ActorUserID   MemberID     `json:"actor_user_id,omitempty"`
-	MentionAll    bool         `json:"mention_all,omitempty"`
+	Kind          NoticeKind          `json:"kind"`
+	SessionID     SessionID           `json:"session_id,omitempty"`
+	LegacyID      string              `json:"legacy_id,omitempty"`
+	WeekKey       string              `json:"week_key,omitempty"`
+	CandidateDate string              `json:"candidate_date,omitempty"`
+	StartSlot     Slot                `json:"start_slot,omitempty"`
+	StartAt       *time.Time          `json:"start_at,omitempty"`
+	CancelReason  CancelReason        `json:"cancel_reason,omitempty"`
+	ActorUserID   MemberID            `json:"actor_user_id,omitempty"`
+	Participants  []NoticeParticipant `json:"participants,omitempty"`
+	MentionAll    bool                `json:"mention_all,omitempty"`
+}
+
+// SessionKey identifies session notices across canonical and migrated IDs.
+func (p NoticePayload) SessionKey() string {
+	id := p.LegacyID
+	if id == "" {
+		id = string(p.SessionID)
+	}
+	return SessionDedupeKey(id, p.Kind)
 }
 
 // MarshalPayload encodes p to JSON text and computes its 64-char lowercase

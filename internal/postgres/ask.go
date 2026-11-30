@@ -38,7 +38,9 @@ ON CONFLICT DO NOTHING`
 			out.Kind = attendance.OutcomeRejectedConflict
 			return nil
 		}
-		if err := enqueueAsk(ctx, tx, now, id, date); err != nil {
+		if err := enqueueNotice(ctx, tx, now, attendance.NoticePayload{
+			Kind: attendance.NoticeKindAsk, SessionID: attendance.SessionID(id), CandidateDate: date.String(),
+		}); err != nil {
 			return err
 		}
 		out.Kind = attendance.OutcomeAccepted

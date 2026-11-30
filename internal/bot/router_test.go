@@ -454,6 +454,14 @@ func (f *fakeEngineStore) Answer(ctx context.Context, now time.Time, in attendan
 	return attendance.CommandOutcome{}, nil
 }
 
+func (f *fakeEngineStore) ProcessDue(context.Context, time.Time, attendance.Roster) (attendance.DueOutcome, error) {
+	return attendance.DueOutcome{}, nil
+}
+
+func (f *fakeEngineStore) CancelExpiredNotification(context.Context, time.Time, string) error {
+	return nil
+}
+
 func (f *fakeEngineStore) LoadWorkSchedule(ctx context.Context) (attendance.WorkSchedule, error) {
 	if f.scheduleFn != nil {
 		return f.scheduleFn(ctx)

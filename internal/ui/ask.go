@@ -23,13 +23,8 @@ var askChoices = []attendance.Choice{
 // or the final outcome.
 func RenderAskMessage(view attendance.SessionView, roster attendance.Roster) discord.Message {
 	s := view.Session
-	mentions := make([]string, 0, len(roster.Members))
-	for _, m := range roster.Members {
-		mentions = append(mentions, "<@"+string(m.UserID)+">")
-	}
-
 	lines := []string{
-		strings.Join(mentions, " "),
+		mentionLine(roster.UserIDs()),
 		"🎲 桃鉄1年勝負、出欠確認です",
 		"",
 		"開催候補日: " + formatDate(s.CandidateDate) + " " + string(attendance.Slot2200) + " 以降",
@@ -119,8 +114,15 @@ func RenderInitialAsk(p attendance.NoticePayload, roster attendance.Roster) (dis
 	if err != nil || !isCanonicalUUID(string(p.SessionID)) || p.Kind != attendance.NoticeKindAsk {
 		return discord.Message{}, false
 	}
+	legacyID := string(p.SessionID)
+	if p.LegacyID != "" {
+		if !isCanonicalUUID(p.LegacyID) {
+			return discord.Message{}, false
+		}
+		legacyID = p.LegacyID
+	}
 	view := attendance.SessionView{Session: attendance.Session{
-		LegacyID: string(p.SessionID), CandidateDate: date,
+		LegacyID: legacyID, CandidateDate: date,
 		DeadlineAt: attendance.DeadlineOf(date), Status: attendance.StatusAsking,
 	}}
 	return RenderAskMessage(view, roster), true
