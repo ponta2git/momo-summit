@@ -1,7 +1,9 @@
 package ui_test
 
 import (
+	"math/rand/v2"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +183,61 @@ func TestRenderAskMessageKeepsDisplayNamesInert(t *testing.T) {
 	// widen the allow list.
 	if !reflect.DeepEqual(msg.Mentions, discord.MentionUsers(roster.UserIDs()...)) {
 		t.Errorf("mentions = %+v", msg.Mentions)
+	}
+}
+
+func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
+	t.Parallel()
+	const seed1, seed2 = 23, 71
+	//nolint:gosec // reproducible synthetic display names, not security-sensitive randomness
+	rng := rand.New(rand.NewPCG(seed1, seed2))
+	tokens := []string{"@everyone", "@here", "<@999999999999999999>", "<@!999999999999999999>", "<@&999999999999999999>", ""}
+	runes := []rune("あ🙂<@!&>#*01AZ")
+	session := askingSession(t, "2026-04-24")
+	now := jst2026(time.April, 24, 20, 0)
+	week := attendance.WeekKeyFromTime(now)
+	payload := attendance.NoticePayload{SessionID: session.ID, CandidateDate: session.CandidateDate.String(), Kind: attendance.NoticeKindAsk}
+	for trial := range 256 {
+		roster := testRoster()
+		var ids [4]string
+		var names [4]string
+		for i := range roster.Members {
+			ids[i] = strconv.FormatInt(300_000_000_000_000_000+int64(trial*len(ids)+i), 10)
+			var name strings.Builder
+			name.WriteRune(runes[rng.IntN(len(runes))])
+			name.WriteString(tokens[rng.IntN(len(tokens))])
+			for range rng.IntN(8) {
+				name.WriteRune(runes[rng.IntN(len(runes))])
+			}
+			names[i] = name.String()
+			roster.Members[i].UserID = attendance.MemberID(ids[i])
+			roster.Members[i].DisplayName = names[i]
+		}
+		view := attendance.SessionView{Session: session}
+		snap := attendance.StatusSnapshot{Week: week, ActiveSession: &view}
+		initial, ok := ui.RenderInitialAsk(payload, roster)
+		if !ok {
+			t.Fatal("valid initial ask rejected")
+		}
+		membersOnly := discord.MentionUsers(ids[:]...)
+		for _, tc := range []struct {
+			renderer string
+			msg      discord.Message
+			want     discord.Mentions
+		}{
+			{"initial ask", initial, membersOnly},
+			{"public ask", ui.RenderAskMessage(view, roster), membersOnly},
+			{"private status", ui.RenderStatus(now, snap, roster), discord.MentionNone()},
+		} {
+			if !reflect.DeepEqual(tc.msg.Mentions, tc.want) {
+				t.Fatalf("%s seed=(%d,%d) trial=%d names=%q: mentions=%+v, want %+v", tc.renderer, seed1, seed2, trial, names, tc.msg.Mentions, tc.want)
+			}
+			for _, name := range names {
+				if !strings.Contains(tc.msg.Content, "- "+name+" : 未回答") {
+					t.Fatalf("%s seed=(%d,%d) trial=%d: missing answer line for %q", tc.renderer, seed1, seed2, trial, name)
+				}
+			}
+		}
 	}
 }
 

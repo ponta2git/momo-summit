@@ -146,57 +146,38 @@ func TestSessionCheckAnswer(t *testing.T) {
 	t.Parallel()
 
 	deadline := time.Date(2026, time.April, 24, 21, 30, 0, 0, attendance.JST)
-	before := deadline.Add(-time.Microsecond)
-
-	tests := []struct {
-		name      string
-		session   attendance.Session
-		now       time.Time
-		messageID string
-		want      attendance.OutcomeKind
+	messages := []struct {
+		bound, pressed string
+		beforeDeadline attendance.OutcomeKind
 	}{
-		{
-			name:      "non-asking wins over expired and missing message",
-			session:   attendance.Session{Status: attendance.StatusCompleted, DeadlineAt: deadline},
-			now:       deadline,
-			messageID: "old",
-			want:      attendance.OutcomeRejectedNotActive,
-		},
-		{
-			name:      "exact deadline is expired before checking message",
-			session:   attendance.Session{Status: attendance.StatusAsking, DeadlineAt: deadline},
-			now:       deadline,
-			messageID: "old",
-			want:      attendance.OutcomeRejectedExpired,
-		},
-		{
-			name:      "unbound ask_message_id is pending",
-			session:   attendance.Session{Status: attendance.StatusAsking, DeadlineAt: deadline},
-			now:       before,
-			messageID: "1",
-			want:      attendance.OutcomeRejectedPendingMsg,
-		},
-		{
-			name:      "different message id is stale",
-			session:   attendance.Session{Status: attendance.StatusAsking, DeadlineAt: deadline, AskMessageID: "2"},
-			now:       before,
-			messageID: "1",
-			want:      attendance.OutcomeRejectedStaleMsg,
-		},
-		{
-			name:      "matching active session before deadline is accepted",
-			session:   attendance.Session{Status: attendance.StatusAsking, DeadlineAt: deadline, AskMessageID: "2"},
-			now:       before,
-			messageID: "2",
-			want:      attendance.OutcomeAccepted,
-		},
+		{"", "", attendance.OutcomeRejectedPendingMsg},
+		{"", "1", attendance.OutcomeRejectedPendingMsg},
+		{"1", "2", attendance.OutcomeRejectedStaleMsg},
+		{"1", "1", attendance.OutcomeAccepted},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := tc.session.CheckAnswer(tc.now, tc.messageID); got != tc.want {
-				t.Errorf("CheckAnswer = %s, want %s", got, tc.want)
+
+	// Columns are just before, exactly at and just after the deadline.
+	const closed, expired = attendance.OutcomeRejectedNotActive, attendance.OutcomeRejectedExpired
+	inactive := [3]attendance.OutcomeKind{closed, closed, closed}
+	for _, msg := range messages {
+		for _, row := range []struct {
+			status   attendance.Status
+			outcomes [3]attendance.OutcomeKind
+		}{
+			{attendance.StatusAsking, [3]attendance.OutcomeKind{msg.beforeDeadline, expired, expired}},
+			{attendance.StatusDecided, inactive},
+			{attendance.StatusCompleted, inactive},
+			{attendance.StatusPostponed, inactive},
+			{attendance.StatusSkipped, inactive},
+		} {
+			s := attendance.Session{Status: row.status, DeadlineAt: deadline, AskMessageID: msg.bound}
+			for i, delta := range [...]time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
+				want := row.outcomes[i]
+				if got := s.CheckAnswer(deadline.Add(delta).UTC(), msg.pressed); got != want {
+					t.Fatalf("status=%s deadline offset=%s bound=%q pressed=%q: got %s, want %s",
+						row.status, delta, msg.bound, msg.pressed, got, want)
+				}
 			}
-		})
+		}
 	}
 }

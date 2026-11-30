@@ -24,7 +24,7 @@ func TestParseDate(t *testing.T) {
 		t.Fatalf("AddDays(1) = %q, want 2026-04-25", got)
 	}
 
-	for _, bad := range []string{"", "2026-2-4", "2026-02-30", "2026-13-01", "not-a-date"} {
+	for _, bad := range []string{"", "2026-2-4", "2026-02-30", "2100-02-29", "2026-13-01", "not-a-date"} {
 		if _, err := attendance.ParseDate(bad); err == nil {
 			t.Errorf("ParseDate(%q) expected error, got nil", bad)
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,16 +23,12 @@ func TestDefaultTuningValid(t *testing.T) {
 func TestLoadValidExampleTOML(t *testing.T) {
 	t.Parallel()
 
-	rawTOML, err := os.ReadFile("../../config.example.toml")
-	if err != nil {
-		t.Fatalf("read config.example.toml: %v", err)
-	}
-
+	rawTOML := exampleTOML(t)
 	//nolint:gosec // synthetic test fixture values
 	env := map[string]string{
 		"DISCORD_TOKEN":      "example-bot-token",
 		"DATABASE_URL":       "postgresql://pooler.example.com/summit?sslmode=require",
-		"SUMMIT_CONFIG_TOML": string(rawTOML),
+		"SUMMIT_CONFIG_TOML": rawTOML,
 	}
 
 	cfg, err := config.Load(mapLookup(env))
@@ -47,6 +44,15 @@ func TestLoadValidExampleTOML(t *testing.T) {
 	if cfg.DiscordToken.String() != "[REDACTED]" || fmt.Sprintf("%#v", cfg.DatabaseURL) != "[REDACTED]" {
 		t.Fatalf("Secret formatting leaked value")
 	}
+}
+
+func exampleTOML(tb testing.TB) string {
+	tb.Helper()
+	rawTOML, err := os.ReadFile("../../config.example.toml")
+	if err != nil {
+		tb.Fatalf("read config.example.toml: %v", err)
+	}
+	return string(rawTOML)
 }
 
 func TestLoadSanitizesErrorsAndUnknownKeys(t *testing.T) {
@@ -94,6 +100,31 @@ func TestLoadSanitizesErrorsAndUnknownKeys(t *testing.T) {
 	for _, marker := range []string{dsnCanary, unknownKeyCanary, valueCanary} {
 		if strings.Contains(combined, marker) {
 			t.Errorf("sanitized output leaked marker %q:\n%s", marker, combined)
+		}
+	}
+}
+
+func TestLoadRequiresEachEnvironmentInput(t *testing.T) {
+	t.Parallel()
+	doc := exampleTOML(t)
+	for _, field := range []config.Field{config.FieldDiscordToken, config.FieldDatabaseURL, config.FieldSummitConfigTOML} {
+		for _, present := range []bool{false, true} {
+			env := map[string]string{
+				"DISCORD_TOKEN":      "example-token",
+				"DATABASE_URL":       "postgres://example.invalid/db",
+				"SUMMIT_CONFIG_TOML": doc,
+			}
+			if present {
+				env[string(field)] = " \t\n"
+			} else {
+				delete(env, string(field))
+			}
+			_, err := config.Load(mapLookup(env))
+			got, ok := errors.AsType[*config.Error](err)
+			want := config.Problem{Field: field, Reason: config.ReasonMissing}
+			if !ok || !slices.Equal(got.Problems, []config.Problem{want}) {
+				t.Fatalf("%s present=%t: got %v, want only %+v", field, present, err, want)
+			}
 		}
 	}
 }
@@ -154,4 +185,61 @@ func mapLookup(m map[string]string) func(string) (string, bool) {
 		v, ok := m[k]
 		return v, ok
 	}
+}
+
+func FuzzLoadRedactsInputs(f *testing.F) {
+	// The same marker is recognizable in plain text and JSON, even when the
+	// surrounding input contains quotes, control bytes or invalid UTF-8.
+	const marker = "ExamplePrivateValue9"
+	valid := exampleTOML(f)
+	dsn := "postgres://user:" + marker + "@example.invalid/db"
+	f.Add(valid, dsn, marker)
+	f.Add(valid, "http://"+marker+"@example.invalid", marker)
+	f.Add(marker+" = '"+marker+"'\n"+valid, dsn, marker)
+	f.Add("[discord]\nguild_id = '"+marker, dsn, marker)
+	f.Add("", "", "")
+
+	f.Fuzz(func(t *testing.T, document, databaseURL, token string) {
+		cfg, err := config.Load(mapLookup(map[string]string{
+			"SUMMIT_CONFIG_TOML": document,
+			"DATABASE_URL":       databaseURL,
+			"DISCORD_TOKEN":      token,
+		}))
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		if err == nil {
+			if cfg.DiscordToken.Value() != strings.TrimSpace(token) || cfg.DatabaseURL.Value() != strings.TrimSpace(databaseURL) {
+				t.Fatal("accepted configuration did not retain the supplied credentials")
+			}
+			logger.InfoContext(t.Context(), "loaded", slog.Any("token", cfg.DiscordToken), slog.Any("dsn", cfg.DatabaseURL))
+			for _, fragment := range []string{`"token":"[REDACTED]"`, `"dsn":"[REDACTED]"`} {
+				if !strings.Contains(logBuf.String(), fragment) {
+					t.Fatalf("secret attribute missing or unredacted: want %s", fragment)
+				}
+			}
+			return
+		}
+
+		cfgErr, ok := errors.AsType[*config.Error](err)
+		if !ok || len(cfgErr.Problems) == 0 || errors.Unwrap(err) != nil {
+			t.Fatalf("want classified configuration problems without underlying diagnostics, got %T", err)
+		}
+		// Error and LogValue may report only known field/reason codes and a line number.
+		for _, p := range cfgErr.Problems {
+			if !slices.Contains([]config.Field{
+				config.FieldNone, config.FieldDiscordToken, config.FieldDatabaseURL, config.FieldSummitConfigTOML,
+				config.FieldDiscordGuildID, config.FieldDiscordChannelID, config.FieldMembers,
+				config.FieldMemberUserID, config.FieldMemberDisplayName, config.FieldTuning,
+			}, p.Field) || !slices.Contains([]config.Reason{
+				config.ReasonMissing, config.ReasonInvalid, config.ReasonSyntax, config.ReasonUnknownKey,
+				config.ReasonNotSnowflake, config.ReasonWrongCount, config.ReasonDuplicate, config.ReasonTooLong,
+			}, p.Reason) || p.Line < 0 {
+				t.Fatal("configuration problem contains a field, reason or line outside the diagnostic contract")
+			}
+		}
+		logger.ErrorContext(t.Context(), "configuration invalid", slog.Any("problems", err))
+		if strings.Contains(err.Error(), marker) || strings.Contains(logBuf.String(), marker) {
+			t.Fatal("input marker escaped into a configuration diagnostic")
+		}
+	})
 }
