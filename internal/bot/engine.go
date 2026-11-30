@@ -29,7 +29,9 @@ type engine struct {
 	opts     Options
 	log      *slog.Logger
 
-	// Only Run accesses pending. A successful POST survives a failed DB commit in memory.
+	// Run opens admission after startup deadlines have been settled.
+	onReady func()
+	// A successful POST survives a failed DB commit in memory.
 	pending *attendance.DeliveryConfirm
 	stopCh  chan struct{}
 	cmdCh   chan engineCommand
@@ -113,10 +115,7 @@ func (e *engine) Run(workCtx context.Context, onReady func()) {
 	defer timer.Stop()
 
 	var wakeAt time.Time
-	// Startup recovery has completed before Run. M4/M6 add their due work here.
-	if onReady != nil {
-		onReady()
-	}
+	e.onReady = onReady
 
 	defer func() {
 		// On drain, attempt one final confirmation if a Discord send already succeeded.
@@ -156,7 +155,7 @@ func (e *engine) Run(workCtx context.Context, onReady func()) {
 		if isClosed(e.stopCh) {
 			return
 		}
-		next, err := e.runCycle(workCtx)
+		next, dirty, err := e.runCycle(workCtx)
 
 		if err != nil {
 			fails := e.consecutiveFailures.Add(1)
@@ -174,12 +173,15 @@ func (e *engine) Run(workCtx context.Context, onReady func()) {
 		}
 
 		timer.Reset(min(max(wakeAt.Sub(e.opts.Clock()), 0), e.opts.MaxSleep))
+		for _, id := range dirty {
+			e.renderer.MarkDirty(id)
+		}
 	}
 }
 
 // runCycle processes at most one delivery unit. Progress schedules another
 // unit immediately, yielding the single writer to waiting commands in between.
-func (e *engine) runCycle(ctx context.Context) (next time.Time, err error) {
+func (e *engine) runCycle(ctx context.Context) (next time.Time, dirty []attendance.SessionID, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			e.log.ErrorContext(ctx, "engine cycle panic recovered")
@@ -187,30 +189,43 @@ func (e *engine) runCycle(ctx context.Context) (next time.Time, err error) {
 		}
 	}()
 	if e.pending != nil {
-		return time.Time{}, e.confirmPending(ctx)
+		return time.Time{}, nil, e.confirmPending(ctx)
 	}
 	work, err := e.store.LoadWorkSchedule(ctx)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, nil, err
+	}
+	if isClosed(e.stopCh) {
+		return time.Time{}, nil, nil
 	}
 	now := e.snapshotNow()
+	if !work.SessionAt.IsZero() && !work.SessionAt.After(now) {
+		out, err := e.store.ProcessDue(ctx, now, e.opts.Roster)
+		if err == nil && len(out.DirtySessionIDs) > 0 {
+			e.log.InfoContext(ctx, "due session settled", slog.String("session_id", string(out.DirtySessionIDs[0])))
+		}
+		// Reload the schedule before delivering: the transition may have
+		// cancelled the previous head. A lost commit reply still needs a redraw.
+		return time.Time{}, out.DirtySessionIDs, err
+	}
+	// Startup accepts commands after the initial deadline check, even if
+	// delivery is backed off or currently blocked in Discord.
+	if e.onReady != nil {
+		e.onReady()
+		e.onReady = nil
+	}
 	if work.Head != nil && !work.Head.NextAttemptAt.After(now) {
 		if !isClosed(e.stopCh) {
 			err = e.deliver(ctx, work.Head)
 		}
-		return time.Time{}, err
-	}
-	if !work.SessionAt.After(now) {
-		// M4 consumes expired session deadlines. Until then an expired session
-		// must not keep the DB awake while waiting for the next outbox item.
-		work.SessionAt = time.Time{}
+		return time.Time{}, nil, err
 	}
 	next = work.NextWake(now)
 	if !next.After(now) {
 		// Prevent tight spin-loop against Neon when no progress occurred.
 		next = now.Add(e.opts.LoopBackoffInitial)
 	}
-	return next, nil
+	return next, nil, nil
 }
 
 func (e *engine) confirmPending(ctx context.Context) error {

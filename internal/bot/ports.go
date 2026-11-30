@@ -47,6 +47,8 @@ type ReadStore interface {
 type EngineStore interface {
 	Ask(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
 	Answer(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
+	ProcessDue(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error)
+	CancelExpiredNotification(ctx context.Context, now time.Time, id string) error
 	LoadWorkSchedule(ctx context.Context) (attendance.WorkSchedule, error)
 	CompleteDelivery(ctx context.Context, now time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error)
 	FailDelivery(ctx context.Context, now time.Time, in attendance.DeliveryFailure) error

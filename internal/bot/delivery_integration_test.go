@@ -73,7 +73,7 @@ SELECT n.id, n.family, n.kind, n.id, '{}'::jsonb, repeat('0',64), $1::timestampt
 			})
 			cycle := func() time.Time {
 				t.Helper()
-				next, err := e.runCycle(ctx)
+				next, _, err := e.runCycle(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -117,5 +117,52 @@ SELECT n.id, n.family, n.kind, n.id, '{}'::jsonb, repeat('0',64), $1::timestampt
 				t.Fatalf("sent %d times, want %d", len(dc.recorded()), wantSends)
 			}
 		})
+	}
+}
+
+func TestReminderExpiresBetweenPeekAndSend(t *testing.T) {
+	t.Parallel()
+	store, db := integrationStore(t)
+	start := attendance.DateFromTime(testNow).AtTime(22, 0)
+	p := attendance.NoticePayload{Kind: attendance.NoticeKindReminder, SessionID: testSessionID, StartAt: &start}
+	for _, member := range testRoster().Members {
+		p.Participants = append(p.Participants, attendance.NoticeParticipant{MemberID: member.UserID})
+	}
+	body, hash, err := p.MarshalPayload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This reminder was backed off on a prior attempt.
+	_, err = db.ExecContext(t.Context(), `
+INSERT INTO public.discord_notifications (id, family, kind, dedupe_key, payload, payload_hash, attempt_count, next_attempt_at, created_at)
+VALUES ('reminder', 'attendance', 'send_message', $1, $2::jsonb, $3, 1, $4::timestamptz, $4::timestamptz)`,
+		p.SessionKey(), body, hash, start.Add(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	peek := true
+	dc := &fakeDiscord{}
+	e := newEngine(store, dc, nil, Options{
+		Clock: func() time.Time {
+			if peek {
+				peek = false
+				return start.Add(-time.Microsecond)
+			}
+			return start
+		},
+		Roster: testRoster(), Logger: slog.New(slog.DiscardHandler), DiscordSendTimeout: time.Second,
+	})
+	if _, _, err := e.runCycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var reason string
+	var terminal time.Time
+	var attempts int
+	err = db.QueryRowContext(t.Context(), "SELECT cancel_reason, terminal_at, attempt_count FROM public.discord_notifications WHERE id='reminder' AND status='CANCELLED'").Scan(&reason, &terminal, &attempts)
+	if err != nil || reason != "reminder_expired" || !terminal.Equal(start) || attempts != 1 || len(dc.recorded()) > 0 {
+		t.Fatalf("expired reminder: %s at %s, %d attempts, calls %+v, %v", reason, terminal, attempts, dc.recorded(), err)
+	}
+	if next, _, err := e.runCycle(t.Context()); err != nil || !next.After(start) {
+		t.Fatalf("scheduler after expiry: %v, %v", next, err)
 	}
 }

@@ -225,9 +225,40 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 			},
 			ActiveSession: &view,
 		}
-		initial, ok := ui.RenderInitialAsk(payload, roster)
+		initial, ok := ui.RenderNotice(payload, roster)
 		if !ok {
 			t.Fatal("valid initial ask rejected")
+		}
+		start := jst2026(time.April, 24, 23, 0)
+		decidedPayload := attendance.NoticePayload{
+			Kind:      attendance.NoticeKindDecided,
+			SessionID: session.ID,
+			StartAt:   &start,
+		}
+		reminderPayload := attendance.NoticePayload{
+			Kind:      attendance.NoticeKindReminder,
+			SessionID: session.ID,
+			StartAt:   &start,
+		}
+		for _, m := range roster.Members {
+			decidedPayload.Participants = append(decidedPayload.Participants, attendance.NoticeParticipant{MemberID: m.UserID, Choice: attendance.ChoiceT2300})
+			reminderPayload.Participants = append(reminderPayload.Participants, attendance.NoticeParticipant{MemberID: m.UserID})
+		}
+		decidedMsg, ok := ui.RenderNotice(decidedPayload, roster)
+		if !ok {
+			t.Fatal("valid decided notice rejected")
+		}
+		reminderMsg, ok := ui.RenderNotice(reminderPayload, roster)
+		if !ok {
+			t.Fatal("valid reminder notice rejected")
+		}
+		cancelledMsg, ok := ui.RenderNotice(attendance.NoticePayload{
+			Kind:         attendance.NoticeKindCancelled,
+			SessionID:    session.ID,
+			CancelReason: attendance.CancelReasonDeadlineUnanswered,
+		}, roster)
+		if !ok {
+			t.Fatal("valid cancelled notice rejected")
 		}
 		statusMsg := ui.RenderStatus(now, snap, roster)
 		if !strings.Contains(statusMsg.Content, "停止済み（実行: "+actor.DisplayName+"）") {
@@ -235,20 +266,27 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 		}
 		membersOnly := discord.MentionUsers(ids[:]...)
 		for _, tc := range []struct {
-			renderer string
-			msg      discord.Message
-			want     discord.Mentions
+			renderer      string
+			msg           discord.Message
+			want          discord.Mentions
+			answerSuffix  string
+			checkAllNames bool
 		}{
-			{"initial ask", initial, membersOnly},
-			{"public ask", ui.RenderAskMessage(view, roster), membersOnly},
-			{"private status", statusMsg, discord.MentionNone()},
+			{"initial ask", initial, membersOnly, " : 未回答", true},
+			{"public ask", ui.RenderAskMessage(view, roster), membersOnly, " : 未回答", true},
+			{"decided notice", decidedMsg, membersOnly, " : 23:00", true},
+			{"reminder notice", reminderMsg, membersOnly, "", false},
+			{"cancelled notice", cancelledMsg, membersOnly, "", false},
+			{"private status", statusMsg, discord.MentionNone(), " : 未回答", true},
 		} {
 			if !reflect.DeepEqual(tc.msg.Mentions, tc.want) {
 				t.Fatalf("%s seed=(%d,%d) trial=%d names=%q: mentions=%+v, want %+v", tc.renderer, seed1, seed2, trial, names, tc.msg.Mentions, tc.want)
 			}
-			for _, name := range names {
-				if !strings.Contains(tc.msg.Content, "- "+name+" : 未回答") {
-					t.Fatalf("%s seed=(%d,%d) trial=%d: missing answer line for %q", tc.renderer, seed1, seed2, trial, name)
+			if tc.checkAllNames {
+				for _, name := range names {
+					if !strings.Contains(tc.msg.Content, "- "+name+tc.answerSuffix) {
+						t.Fatalf("%s seed=(%d,%d) trial=%d: missing answer line for %q", tc.renderer, seed1, seed2, trial, name)
+					}
 				}
 			}
 		}
@@ -414,27 +452,30 @@ func TestRenderInitialAsk(t *testing.T) {
 	t.Parallel()
 	roster := testRoster()
 
-	got, ok := ui.RenderInitialAsk(attendance.NoticePayload{
+	got, ok := ui.RenderNotice(attendance.NoticePayload{
 		Kind:          attendance.NoticeKindAsk,
 		SessionID:     testSessionID,
 		CandidateDate: "2026-11-27",
 	}, roster)
 	if !ok {
-		t.Fatal("RenderInitialAsk rejected valid payload")
+		t.Fatal("RenderNotice rejected valid ask payload")
 	}
 	want := ui.RenderAskMessage(attendance.SessionView{Session: askingSession(t, "2026-11-27")}, roster)
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("RenderInitialAsk =\n%+v\nwant\n%+v", got, want)
+		t.Errorf("RenderNotice(ask) =\n%+v\nwant\n%+v", got, want)
 	}
 
 	for name, bad := range map[string]attendance.NoticePayload{
-		"missing date":       {Kind: attendance.NoticeKindAsk, SessionID: testSessionID},
-		"invalid date":       {Kind: attendance.NoticeKindAsk, SessionID: testSessionID, CandidateDate: "2026-02-30"},
-		"non-canonical uuid": {Kind: attendance.NoticeKindAsk, SessionID: "11111111-2222-4333-8444-AAAAAAAAAAAA", CandidateDate: "2026-11-27"},
-		"wrong kind":         {Kind: attendance.NoticeKindReminder, SessionID: testSessionID, CandidateDate: "2026-11-27"},
+		"missing date":          {Kind: attendance.NoticeKindAsk, SessionID: testSessionID},
+		"invalid date":          {Kind: attendance.NoticeKindAsk, SessionID: testSessionID, CandidateDate: "2026-02-30"},
+		"non-canonical uuid":    {Kind: attendance.NoticeKindAsk, SessionID: "11111111-2222-4333-8444-AAAAAAAAAAAA", CandidateDate: "2026-11-27"},
+		"non-canonical legacy":  {Kind: attendance.NoticeKindAsk, SessionID: testSessionID, LegacyID: "not-a-uuid", CandidateDate: "2026-11-27"},
+		"unsupported kind":      {Kind: attendance.NoticeKindPostponed, SessionID: testSessionID, CandidateDate: "2026-11-27"},
+		"unknown kind":          {Kind: attendance.NoticeKind("unknown"), SessionID: testSessionID, CandidateDate: "2026-11-27"},
+		"reminder missing time": {Kind: attendance.NoticeKindReminder, SessionID: testSessionID, CandidateDate: "2026-11-27"},
 	} {
-		if _, ok := ui.RenderInitialAsk(bad, roster); ok {
-			t.Errorf("%s: RenderInitialAsk accepted invalid payload %+v", name, bad)
+		if _, ok := ui.RenderNotice(bad, roster); ok {
+			t.Errorf("%s: RenderNotice accepted invalid payload %+v", name, bad)
 		}
 	}
 }
@@ -449,6 +490,71 @@ func TestParseCommand(t *testing.T) {
 	for _, name := range []string{"", "Status", "skip", "cancel-week"} {
 		if _, ok := ui.ParseCommand(name); ok {
 			t.Errorf("ParseCommand(%q) accepted an unknown command", name)
+		}
+	}
+}
+
+func TestRenderEventNotices(t *testing.T) {
+	t.Parallel()
+	roster := testRoster()
+	start := jst2026(time.April, 24, 23, 0).UTC()
+	baseParticipants := func() []attendance.NoticeParticipant {
+		choices := []attendance.Choice{attendance.ChoiceT2230, attendance.ChoiceT2300, attendance.ChoiceT2200, attendance.ChoiceT2230}
+		out := make([]attendance.NoticeParticipant, len(choices))
+		for i, c := range choices {
+			out[i] = attendance.NoticeParticipant{MemberID: roster.Members[i].UserID, Choice: c}
+		}
+		return out
+	}
+	p := attendance.NoticePayload{SessionID: testSessionID, Kind: attendance.NoticeKindDecided, StartAt: &start, Participants: baseParticipants()}
+	const prefix = "<@323456789012345678> <@423456789012345678> <@523456789012345678> <@623456789012345678>\n"
+	check := func(want string) {
+		t.Helper()
+		msg, ok := ui.RenderNotice(p, roster)
+		if !ok || msg.Content != prefix+want || len(msg.Buttons) != 0 || !reflect.DeepEqual(msg.Mentions, discord.MentionUsers(roster.UserIDs()...)) {
+			t.Fatalf("notice %+v, %t, want %q with four mentions", msg, ok, want)
+		}
+	}
+	check("🎉 桃鉄1年勝負、開催です！\n\n開始: 23:00\n回答内訳:\n- メンバーA : 22:30\n- メンバーB : 23:00\n- メンバーC : 22:00\n- メンバーD : 22:30")
+	p.Kind = attendance.NoticeKindReminder
+	check("⏰ 15分後に開始です（23:00 開始）")
+
+	// Delayed delivery cannot ping a replacement for one of the original four.
+	changed := testRoster()
+	changed.Members[0].UserID = "723456789012345678"
+	if msg, ok := ui.RenderNotice(p, changed); !ok || !reflect.DeepEqual(msg.Mentions, discord.MentionUsers(roster.UserIDs()[1:]...)) {
+		t.Fatalf("mentions after roster change: %+v, %t", msg.Mentions, ok)
+	}
+	// If none of the original four remain in the roster, allowlist stays MentionNone.
+	if msg, ok := ui.RenderNotice(p, attendance.Roster{}); !ok || !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) {
+		t.Fatalf("mentions with empty roster: %+v, %t", msg.Mentions, ok)
+	}
+
+	p = attendance.NoticePayload{SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonDeadlineUnanswered}
+	check("🛑 21:30 までに4人分の回答がそろわなかったため、今回はお流れです。")
+	p.CancelReason = attendance.CancelReasonSaturdayCancelled
+	check("🛑 土曜回も予定がそろわなかったため、この回はお流れです。")
+
+	zeroTime := time.Time{}
+	dupParticipants := baseParticipants()
+	dupParticipants[0].MemberID = dupParticipants[1].MemberID
+	leadingZero := baseParticipants()
+	leadingZero[0].MemberID = "0323456789012345678"
+	absentChoice := baseParticipants()
+	absentChoice[0].Choice = attendance.ChoiceAbsent
+	for name, bad := range map[string]attendance.NoticePayload{
+		"nil start":             {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, Participants: baseParticipants()},
+		"zero start":            {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &zeroTime, Participants: baseParticipants()},
+		"wrong count":           {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &start, Participants: baseParticipants()[:3]},
+		"duplicate participant": {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &start, Participants: dupParticipants},
+		"leading zero id":       {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &start, Participants: leadingZero},
+		"absent in decided":     {SessionID: testSessionID, Kind: attendance.NoticeKindDecided, StartAt: &start, Participants: absentChoice},
+		"bad legacy id":         {SessionID: testSessionID, LegacyID: "bad", Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonDeadlineUnanswered},
+		"empty cancel reason":   {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonNone},
+		"manual cancel reason":  {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonManualCancelled},
+	} {
+		if _, ok := ui.RenderNotice(bad, roster); ok {
+			t.Errorf("%s: RenderNotice accepted invalid payload %+v", name, bad)
 		}
 	}
 }

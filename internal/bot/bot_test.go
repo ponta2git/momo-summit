@@ -122,7 +122,7 @@ func TestEngineDeliverPendingConfirmAndDrain(t *testing.T) {
 	e := newEngine(store, dc, nil, opts)
 
 	// First cycle sends to Discord once, keeps pending in memory when DB confirm fails.
-	if _, err := e.runCycle(t.Context()); err == nil {
+	if _, _, err := e.runCycle(t.Context()); err == nil {
 		t.Fatal("expected confirm error")
 	}
 	if e.pending == nil || e.pending.MessageID != "1" || len(dc.recorded()) != 1 {
@@ -130,7 +130,7 @@ func TestEngineDeliverPendingConfirmAndDrain(t *testing.T) {
 	}
 
 	// Second cycle retries only DB confirmation without re-sending to Discord.
-	if _, err := e.runCycle(t.Context()); err == nil {
+	if _, _, err := e.runCycle(t.Context()); err == nil {
 		t.Fatal("expected second confirm error")
 	}
 	if len(dc.recorded()) != 1 || len(confirms) != 2 {
@@ -233,5 +233,122 @@ func TestEngineDeliverFailureClassification(t *testing.T) {
 				t.Errorf("sends = %d, want %d", len(dc.recorded()), tc.wantSends)
 			}
 		})
+	}
+}
+
+func TestEngineSettlesDueBeforeReadyAndMarksDirtyOnCommitError(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		deadline := time.Now()
+		due := true
+		readyCalls := 0
+		var dueCalls int
+		store := &fakeEngineStore{
+			scheduleFn: func(context.Context) (attendance.WorkSchedule, error) {
+				if due {
+					return attendance.WorkSchedule{SessionAt: deadline}, nil
+				}
+				return attendance.WorkSchedule{}, nil
+			},
+			processDueFn: func(context.Context, time.Time, attendance.Roster) (attendance.DueOutcome, error) {
+				dueCalls++
+				if dueCalls == 1 {
+					return attendance.DueOutcome{}, errors.New("db unreachable")
+				}
+				// Simulate an ambiguous commit reply: DB committed so the next
+				// schedule reload sees no due session, yet redraw is still required.
+				due = false
+				return attendance.DueOutcome{DirtySessionIDs: []attendance.SessionID{testSessionID}}, errors.New("commit reply lost")
+			},
+		}
+		dc := &fakeDiscord{}
+		opts := Options{
+			Roster:               testRoster(),
+			Logger:               slog.New(slog.DiscardHandler),
+			Clock:                time.Now,
+			DiscordSendTimeout:   time.Second,
+			LoopBackoffInitial:   10 * time.Millisecond,
+			LoopBackoffMax:       10 * time.Millisecond,
+			MaxSleep:             time.Hour,
+			RendererMaxRetrySpan: time.Minute,
+		}
+		rend := newRenderer(&fakeReads{}, dc, opts)
+		e := newEngine(store, dc, rend, opts)
+
+		go e.Run(t.Context(), func() {
+			readyCalls++
+			close(e.stopCh)
+		})
+		<-e.Done()
+
+		if dueCalls != 2 || readyCalls != 1 {
+			t.Fatalf("dueCalls=%d readyCalls=%d, want 2 and 1", dueCalls, readyCalls)
+		}
+		if len(rend.takeDue(time.Now(), true)) != 1 {
+			t.Fatal("settled session was not marked dirty on renderer")
+		}
+	})
+}
+
+func TestEngineDeliverReminderExpiryAndNonInitialConfirm(t *testing.T) {
+	t.Parallel()
+	roster := testRoster()
+	start := time.Date(2026, time.April, 24, 22, 0, 0, 0, attendance.JST)
+	payload := attendance.NoticePayload{
+		Kind:      attendance.NoticeKindReminder,
+		SessionID: testSessionID,
+		StartAt:   &start,
+	}
+	for _, m := range roster.Members {
+		payload.Participants = append(payload.Participants, attendance.NoticeParticipant{MemberID: m.UserID})
+	}
+	body, _, err := payload.MarshalPayload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := attendance.OutboxItem{
+		ID:          "rem-1",
+		DedupeKey:   payload.SessionKey(),
+		PayloadJSON: body,
+		MaxAttempts: 10,
+	}
+
+	// At start_at, the reminder is cancelled without contacting Discord.
+	var cancelledID string
+	var cancelledAt time.Time
+	dc := &fakeDiscord{}
+	e := newEngine(&fakeEngineStore{
+		cancelExpiredFn: func(_ context.Context, at time.Time, id string) error {
+			cancelledAt, cancelledID = at, id
+			return nil
+		},
+	}, dc, nil, Options{
+		Roster: roster, Logger: slog.New(slog.DiscardHandler),
+		Clock: func() time.Time { return start }, DiscordSendTimeout: time.Second,
+	})
+	if err := e.deliver(t.Context(), &item); err != nil {
+		t.Fatalf("deliver expired: %v", err)
+	}
+	if cancelledID != item.ID || !cancelledAt.Equal(start) || len(dc.recorded()) != 0 {
+		t.Fatalf("expired reminder: id=%q at=%v sends=%d", cancelledID, cancelledAt, len(dc.recorded()))
+	}
+
+	// Just before start_at, the reminder is sent and confirmed with IsInitialAsk=false.
+	var confirmed attendance.DeliveryConfirm
+	dc = &fakeDiscord{}
+	e = newEngine(&fakeEngineStore{
+		completeFn: func(_ context.Context, _ time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error) {
+			confirmed = in
+			return attendance.DeliveryConfirmOutcome{Kind: attendance.DeliveryConfirmed}, nil
+		},
+	}, dc, nil, Options{
+		Roster: roster, Logger: slog.New(slog.DiscardHandler),
+		Clock: func() time.Time { return start.Add(-time.Microsecond) }, DiscordSendTimeout: time.Second,
+	})
+	if err := e.deliver(t.Context(), &item); err != nil {
+		t.Fatalf("deliver active: %v", err)
+	}
+	if confirmed.NotificationID != item.ID || confirmed.IsInitialAsk || len(dc.recorded()) != 1 {
+		t.Fatalf("active reminder: confirm=%+v sends=%d", confirmed, len(dc.recorded()))
 	}
 }

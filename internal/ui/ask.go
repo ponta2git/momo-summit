@@ -23,13 +23,8 @@ var askChoices = []attendance.Choice{
 // or the final outcome.
 func RenderAskMessage(view attendance.SessionView, roster attendance.Roster) discord.Message {
 	s := view.Session
-	mentions := make([]string, 0, len(roster.Members))
-	for _, m := range roster.Members {
-		mentions = append(mentions, "<@"+string(m.UserID)+">")
-	}
-
 	lines := []string{
-		strings.Join(mentions, " "),
+		mentionLine(roster.UserIDs()),
 		"🎲 桃鉄1年勝負、出欠確認です",
 		"",
 		"開催候補日: " + formatDate(s.CandidateDate) + " " + string(attendance.Slot2200) + " 以降",
@@ -112,15 +107,15 @@ func decidedFooter(s attendance.Session) string {
 	return "✅ みんなの回答がそろいました。" + formatClock(*s.DecidedStartAt) + " 開始で確定です"
 }
 
-// RenderInitialAsk reconstructs a newly created session from its outbox
+// renderInitialAsk reconstructs a newly created session from its outbox
 // payload. No answers can exist until delivery binds the public message ID.
-func RenderInitialAsk(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
+func renderInitialAsk(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
 	date, err := attendance.ParseDate(p.CandidateDate)
-	if err != nil || !isCanonicalUUID(string(p.SessionID)) || p.Kind != attendance.NoticeKindAsk {
+	if err != nil {
 		return discord.Message{}, false
 	}
 	view := attendance.SessionView{Session: attendance.Session{
-		LegacyID: string(p.SessionID), CandidateDate: date,
+		LegacyID: p.SessionLegacyID(), CandidateDate: date,
 		DeadlineAt: attendance.DeadlineOf(date), Status: attendance.StatusAsking,
 	}}
 	return RenderAskMessage(view, roster), true

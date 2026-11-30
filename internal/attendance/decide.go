@@ -1,6 +1,9 @@
 package attendance
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Slot returns the start slot that a time choice stands for. ok is false for
 // ChoiceAbsent and for any value outside the five buttons.
@@ -61,4 +64,134 @@ func (s Session) CheckAnswer(now time.Time, messageID string) OutcomeKind {
 	default:
 		return OutcomeAccepted
 	}
+}
+
+// DueTransition is the atomic state change, optional HeldEvent participant
+// list, and optional outbox payload produced when a session timer is due.
+type DueTransition struct {
+	Session          Session
+	HeldParticipants []MemberID
+	Notice           *NoticePayload
+}
+
+// SettleDue evaluates an ASKING deadline or DECIDED reminder at snapshot now.
+// ok is false when no timer is due or the persisted session lacks the data
+// required to settle cleanly.
+func (v SessionView) SettleDue(now time.Time, roster Roster) (DueTransition, bool) {
+	now = now.In(JST)
+	s := v.Session
+
+	switch s.Status {
+	case StatusAsking:
+		if now.Before(s.DeadlineAt) {
+			return DueTransition{}, false
+		}
+		participants, ok := rosterParticipants(v.Responses, roster)
+		slot, slotOK := StartSlot(roster, v.Responses)
+		if !ok || !slotOK {
+			s.Status, s.CancelReason = StatusCompleted, CancelReasonDeadlineUnanswered
+			if s.Source == SourcePostponed {
+				s.CancelReason = CancelReasonSaturdayCancelled
+			}
+			notice := sessionNotice(s, NoticeKindCancelled)
+			notice.CancelReason = s.CancelReason
+			return DueTransition{Session: s, Notice: &notice}, true
+		}
+		s.DecidedStartAt = new(StartTimeOf(s.CandidateDate, slot))
+		s.ReminderAt = new(ReminderOf(s.CandidateDate, slot))
+		s.Status = StatusDecided
+		var held []MemberID
+		if s.ReminderAt.Sub(now) < ReminderOmitThreshold {
+			s.Status, s.ReminderSentAt = StatusCompleted, new(now)
+			held = participantIDs(participants)
+		}
+		notice := sessionNotice(s, NoticeKindDecided)
+		notice.StartAt = s.DecidedStartAt
+		notice.Participants = participants
+		return DueTransition{Session: s, HeldParticipants: held, Notice: &notice}, true
+
+	case StatusDecided:
+		if s.ReminderAt == nil || s.DecidedStartAt == nil || now.Before(*s.ReminderAt) {
+			return DueTransition{}, false
+		}
+		participants, ok := rosterParticipants(v.Responses, roster)
+		if !ok {
+			// Responses are frozen once ASKING closes; fall back to them if
+			// the configured roster changed before recovery.
+			participants, ok = frozenParticipants(v.Responses)
+		}
+		if !ok {
+			return DueTransition{}, false
+		}
+		s.Status, s.ReminderSentAt = StatusCompleted, new(now)
+		held := participantIDs(participants)
+		var notice *NoticePayload
+		if now.Before(*s.DecidedStartAt) {
+			n := sessionNotice(s, NoticeKindReminder)
+			n.StartAt = new(s.DecidedStartAt.In(JST))
+			n.Participants = make([]NoticeParticipant, len(held))
+			for i, id := range held {
+				n.Participants[i] = NoticeParticipant{MemberID: id}
+			}
+			notice = &n
+		}
+		return DueTransition{Session: s, HeldParticipants: held, Notice: notice}, true
+
+	case StatusCompleted, StatusPostponed, StatusSkipped:
+		return DueTransition{}, false
+	default:
+		return DueTransition{}, false
+	}
+}
+
+func sessionNotice(s Session, kind NoticeKind) NoticePayload {
+	p := NoticePayload{Kind: kind, SessionID: s.ID}
+	if s.LegacyID != "" && s.LegacyID != string(s.ID) {
+		p.LegacyID = s.LegacyID
+	}
+	return p
+}
+
+// rosterParticipants returns all four configured roster members with their
+// time choices in roster order, ignoring any unrelated rows on migrated sessions.
+func rosterParticipants(responses []Response, roster Roster) ([]NoticeParticipant, bool) {
+	if len(roster.Members) != FixedMemberCount {
+		return nil, false
+	}
+	participants := make([]NoticeParticipant, 0, FixedMemberCount)
+	for _, m := range roster.Members {
+		choice := MemberChoice(responses, m.UserID)
+		if _, ok := choice.Slot(); !ok {
+			return nil, false
+		}
+		participants = append(participants, NoticeParticipant{MemberID: m.UserID, Choice: choice})
+	}
+	return participants, true
+}
+
+// frozenParticipants returns the four distinct timed responders persisted in
+// responses without depending on the current roster configuration.
+func frozenParticipants(responses []Response) ([]NoticeParticipant, bool) {
+	var timed []NoticeParticipant
+	for _, r := range responses {
+		if _, ok := r.Choice.Slot(); !ok {
+			continue
+		}
+		if slices.ContainsFunc(timed, func(p NoticeParticipant) bool { return p.MemberID == r.MemberID }) {
+			continue
+		}
+		timed = append(timed, NoticeParticipant{MemberID: r.MemberID, Choice: r.Choice})
+	}
+	if len(timed) != FixedMemberCount {
+		return nil, false
+	}
+	return timed, true
+}
+
+func participantIDs(participants []NoticeParticipant) []MemberID {
+	ids := make([]MemberID, len(participants))
+	for i, p := range participants {
+		ids[i] = p.MemberID
+	}
+	return ids
 }
