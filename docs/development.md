@@ -33,10 +33,13 @@ PR と `main` の `Verify` は通常の `go test -vet=all ./...` で全列挙、
 
 ```sh
 # 変更パッケージの通常テスト
-go test -count=1 ./internal/attendance ./internal/ui
+go test -count=1 ./internal/attendance ./internal/config ./internal/ui
 
 # パーサ・入力形式の変更時: 対象 fuzz のみ短時間探索（-run='^$' で他テストを抑止）
 go test ./internal/ui -run='^$' -fuzz='^FuzzParseCustomID$' -fuzztime=30s
+
+# 設定の読込・エラー・ログを変えたときは、架空の TOML・接続文字列・token で秘匿を検証する
+go test ./internal/config -run='^$' -fuzz='^FuzzLoadRedactsInputs$' -fuzztime=30s
 
 # 並行制御の変更時（任意）: Verify は CGO_ENABLED=0 のため手元で -race を補完
 CGO_ENABLED=1 go test -race ./internal/bot ./internal/discord
