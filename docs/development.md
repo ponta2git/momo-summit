@@ -1,6 +1,6 @@
 # 開発の手順
 
-コードの整形と静的検査の方法をまとめる。CI の `Verify` は同じ検査を Linux と `CGO_ENABLED=0` で行い、どれかが失敗すると merge できない。
+コードの整形、テスト実行、静的検査の方法をまとめる。CI の `Verify` は同じ検査を Linux と `CGO_ENABLED=0` で行い、どれかが失敗すると merge できない。
 
 ## 検査の一覧
 
@@ -23,6 +23,29 @@ commit の前に整形と `go fix ./...` を適用し、CI と同じ検査を通
 
 ```sh
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$(go tool -n -modfile=tools/go.mod golangci-lint)" run
+```
+
+## テストの実行と反例再現
+
+テスト層の分担、テーブルドリブンテストとプロパティベースドテスト（全列挙・固定シード・Go 標準 fuzz）の選択基準、プロパティ設計原則、および反例・回帰テストの保守規律は [testing.md](./testing.md) を正本とする。
+
+PR と `main` の `Verify` は通常の `go test -vet=all ./...` で全列挙、fuzz の初期入力と保存済み反例、孤立コーパスのガード（[fuzz_corpus_test.go](../fuzz_corpus_test.go)）、実 DB 統合テストを実行する。手元では変更内容に応じて次のコマンドを使う。
+
+```sh
+# 変更パッケージの通常テスト
+go test -count=1 ./internal/attendance ./internal/ui
+
+# パーサ・入力形式の変更時: 対象 fuzz のみ短時間探索（-run='^$' で他テストを抑止）
+go test ./internal/ui -run='^$' -fuzz='^FuzzParseCustomID$' -fuzztime=30s
+
+# 並行制御の変更時（任意）: Verify は CGO_ENABLED=0 のため手元で -race を補完
+CGO_ENABLED=1 go test -race ./internal/bot ./internal/discord
+```
+
+探索で失敗した入力はパッケージの `testdata/fuzz/<関数名>/<hash>` に保存される。単独再現では `<hash>` を実際のファイル名に置き換え、`-v` の出力で該当するサブテスト自身が修正前に FAIL、修正後に PASS になることを確認する（対象名やハッシュを誤っても終了コードは 0 になり得る）。
+
+```sh
+go test ./internal/ui -count=1 -v -run '^FuzzParseCustomID$/^<hash>$'
 ```
 
 ## 統合テスト
