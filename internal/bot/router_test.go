@@ -118,6 +118,14 @@ func (f *fakeReads) LoadStatusSnapshot(_ context.Context, week attendance.WeekKe
 	return f.snapshot, f.err
 }
 
+func (f *fakeReads) LoadActiveSession(context.Context) (*attendance.Session, error) {
+	f.reads.Add(1)
+	if f.snapshot.ActiveSession == nil {
+		return nil, f.err
+	}
+	return &f.snapshot.ActiveSession.Session, f.err
+}
+
 func (f *fakeReads) LoadSessionView(context.Context, attendance.SessionID) (attendance.SessionView, bool, error) {
 	f.reads.Add(1)
 	return attendance.SessionView{}, false, nil
@@ -246,10 +254,10 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectInvalidButton))},
 		},
 		{
-			name:  "absent button not handled yet",
+			name:  "confirmation button on a public message",
 			phase: phaseReady,
-			in:    button(ui.FormatAskCustomID(testSessionID, attendance.ChoiceAbsent)),
-			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectUnavailable))},
+			in:    button(ui.FormatAskAbsentCustomID(testSessionID, ui.ConfirmDecisionConfirm)),
+			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectInvalidButton))},
 		},
 	}
 	for _, tc := range tests {
@@ -264,6 +272,44 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			assertCalls(t, dc, tc.want...)
 			if n := reads.reads.Load(); n != 0 {
 				t.Errorf("DB reads = %d, want 0", n)
+			}
+		})
+	}
+}
+
+func TestConfirmationPreviewRefusals(t *testing.T) {
+	t.Parallel()
+	const absent, cancel = ui.CustomActionAskAbsent, ui.CustomActionCancel
+	for _, tc := range []struct {
+		name    string
+		action  ui.CustomActionKind
+		session *attendance.Session
+		want    attendance.OutcomeKind
+	}{
+		{"no active recruitment", cancel, nil, attendance.OutcomeRejectedNotFound},
+		{"old recruitment", absent, &attendance.Session{LegacyID: "other"}, attendance.OutcomeRejectedNotFound},
+		{"unbound post", absent, &attendance.Session{LegacyID: testSessionID, Status: attendance.StatusAsking, DeadlineAt: testNow.Add(time.Hour)}, attendance.OutcomeRejectedPendingMsg},
+		{"duplicate public post", absent, &attendance.Session{LegacyID: testSessionID, Status: attendance.StatusAsking, DeadlineAt: testNow.Add(time.Hour), AskMessageID: "another"}, attendance.OutcomeRejectedStaleMsg},
+		{"deadline before message check", absent, &attendance.Session{LegacyID: testSessionID, Status: attendance.StatusAsking, DeadlineAt: testNow}, attendance.OutcomeRejectedExpired},
+		{"cancel at answer deadline", cancel, &attendance.Session{Status: attendance.StatusAsking, DeadlineAt: testNow}, attendance.OutcomeRejectedExpired},
+		{"cancel at reminder", cancel, &attendance.Session{Status: attendance.StatusDecided, ReminderAt: new(testNow)}, attendance.OutcomeRejectedExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reads := &fakeReads{}
+			if tc.session != nil {
+				reads.snapshot.ActiveSession = &attendance.SessionView{Session: *tc.session}
+			}
+			dc := &fakeDiscord{}
+			r := newTestRouter(phaseReady, reads, dc)
+			in, ack, method := command("cancel"), "DeferReplyEphemeral", "EditReply"
+			if tc.action == absent {
+				in, ack, method = button(ui.FormatAskCustomID(testSessionID, attendance.ChoiceAbsent)), "DeferUpdate", "FollowupEphemeral"
+			}
+			r.HandleInteraction(t.Context(), in)
+			assertCalls(t, dc, dcCall{method: ack}, dcCall{method: method, msg: ui.ConfirmationOutcome(tc.action, tc.want)})
+			if reads.reads.Load() != 1 || len(r.engine.cmdCh) != 0 {
+				t.Fatal("preview must use one read and no write")
 			}
 		})
 	}
@@ -336,12 +382,6 @@ func TestRouterCommandsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnknownCommand))},
 		},
 
-		{
-			name:  "cancel not handled yet",
-			phase: phaseReady,
-			in:    command("cancel"),
-			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnavailable))},
-		},
 		{
 			name:  "cancel_week not handled yet",
 			phase: phaseReady,
@@ -454,6 +494,14 @@ func (f *fakeEngineStore) Answer(ctx context.Context, now time.Time, in attendan
 		return f.answerFn(ctx, now, in)
 	}
 	return attendance.CommandOutcome{}, nil
+}
+
+func (*fakeEngineStore) ConfirmAbsent(context.Context, time.Time, attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error) {
+	panic("unexpected absence confirmation")
+}
+
+func (*fakeEngineStore) ConfirmCancel(context.Context, time.Time, attendance.ConfirmCancelInput) (attendance.CommandOutcome, error) {
+	panic("unexpected cancel confirmation")
 }
 
 func (f *fakeEngineStore) ProcessDue(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error) {

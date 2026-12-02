@@ -146,6 +146,34 @@ func TestEngineDeliverPendingConfirmAndDrain(t *testing.T) {
 	}
 }
 
+func TestEngineBindsSentRecruitmentBeforeQueuedCancellation(t *testing.T) {
+	t.Parallel()
+	store := &fakeEngineStore{}
+	bound := false
+	store.completeFn = func(context.Context, time.Time, attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error) {
+		bound = true
+		return attendance.DeliveryConfirmOutcome{Kind: attendance.DeliveryConfirmed}, nil
+	}
+	e := newEngine(store, &fakeDiscord{}, nil, Options{
+		Clock: time.Now, Logger: slog.New(slog.DiscardHandler), MaxSleep: time.Hour, CommandEnqueueDeadline: time.Minute,
+	})
+	e.pending = &attendance.DeliveryConfirm{NotificationID: "sent-ask", SessionID: testSessionID, MessageID: "1", IsInitialAsk: true}
+	reply, _, _ := e.Enqueue(func(context.Context, time.Time) (attendance.CommandOutcome, error) {
+		if !bound {
+			return attendance.CommandOutcome{}, errors.New("cancel overtook the pending delivery confirmation")
+		}
+		return attendance.CommandOutcome{Kind: attendance.OutcomeAccepted}, nil
+	})
+	go e.Run(t.Context(), nil)
+	defer func() {
+		close(e.stopCh)
+		<-e.Done()
+	}()
+	if res := awaitValue(t, reply); res.err != nil || res.outcome.Kind != attendance.OutcomeAccepted {
+		t.Fatalf("queued cancel: %+v", res)
+	}
+}
+
 func TestEngineDeliverFailureClassification(t *testing.T) {
 	t.Parallel()
 

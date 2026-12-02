@@ -184,6 +184,33 @@ func TestSessionCheckAnswer(t *testing.T) {
 	}
 }
 
+func TestSessionCheckCancel(t *testing.T) {
+	t.Parallel()
+	deadline := time.Date(2026, time.November, 27, 21, 30, 0, 0, attendance.JST)
+	reminder := deadline.Add(time.Hour)
+	for _, tc := range []struct {
+		status   attendance.Status
+		reminder *time.Time
+		cutoff   time.Time
+	}{
+		{attendance.StatusAsking, nil, deadline},
+		{attendance.StatusDecided, &reminder, reminder},
+		{attendance.StatusDecided, nil, time.Time{}},
+		{attendance.StatusCompleted, &reminder, time.Time{}},
+		{attendance.StatusPostponed, nil, time.Time{}},
+		{attendance.StatusSkipped, nil, time.Time{}},
+	} {
+		s := attendance.Session{Status: tc.status, DeadlineAt: deadline, ReminderAt: tc.reminder}
+		for _, at := range []time.Time{deadline.Add(-time.Microsecond), deadline, reminder.Add(-time.Microsecond), reminder, reminder.Add(time.Microsecond)} {
+			want := !tc.cutoff.IsZero() && at.Before(tc.cutoff)
+			got := s.CheckCancel(at.UTC()) == attendance.OutcomeAccepted
+			if got != want {
+				t.Fatalf("%s (reminder %v) at %v: accepted=%v, want %v", tc.status, tc.reminder, at, got, want)
+			}
+		}
+	}
+}
+
 func TestSettleDueBoundaries(t *testing.T) {
 	t.Parallel()
 	roster := fourMembers()

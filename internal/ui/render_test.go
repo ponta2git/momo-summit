@@ -535,6 +535,13 @@ func TestRenderEventNotices(t *testing.T) {
 	p.CancelReason = attendance.CancelReasonSaturdayCancelled
 	check("🛑 土曜回も予定がそろわなかったため、この回はお流れです。")
 
+	p.CancelReason = attendance.CancelReasonAbsent
+	check("🛑 今回は予定がそろわなかったため、お流れです。")
+	p = attendance.NoticePayload{SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, CandidateDate: "2026-04-24", ActorUserID: roster.Members[0].UserID}
+	check("🛑 2026-04-24(金) の募集をキャンセルしました（実行: メンバーA）")
+	p.ActorUserID = "7"
+	check("🛑 2026-04-24(金) の募集をキャンセルしました（実行: <@7>）")
+
 	zeroTime := time.Time{}
 	dupParticipants := baseParticipants()
 	dupParticipants[0].MemberID = dupParticipants[1].MemberID
@@ -551,6 +558,8 @@ func TestRenderEventNotices(t *testing.T) {
 		"absent in decided":     {SessionID: testSessionID, Kind: attendance.NoticeKindDecided, StartAt: &start, Participants: absentChoice},
 		"bad legacy id":         {SessionID: testSessionID, LegacyID: "bad", Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonDeadlineUnanswered},
 		"empty cancel reason":   {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonNone},
+		"missing cancel date":   {SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, ActorUserID: "42"},
+		"invalid cancel actor":  {SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, CandidateDate: "2026-04-24", ActorUserID: "@everyone"},
 		"manual cancel reason":  {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonManualCancelled},
 	} {
 		if _, ok := ui.RenderNotice(bad, roster); ok {

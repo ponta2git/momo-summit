@@ -22,7 +22,17 @@ func RenderNotice(p attendance.NoticePayload, roster attendance.Roster) (discord
 		return renderEventNotice(p, roster)
 	case attendance.NoticeKindCancelled:
 		return renderCancelledNotice(p.CancelReason, roster)
-	case attendance.NoticeKindPostponed, attendance.NoticeKindManualCancelled, attendance.NoticeKindWeeklyAskDisabled:
+	case attendance.NoticeKindManualCancelled:
+		date, err := attendance.ParseDate(p.CandidateDate)
+		if err != nil || !isCanonicalSnowflake(string(p.ActorUserID)) {
+			return discord.Message{}, false
+		}
+		name := "<@" + string(p.ActorUserID) + ">"
+		if m, ok := findMember(roster, p.ActorUserID); ok {
+			name = m.DisplayName
+		}
+		return rosterNotice("🛑 "+formatDate(date)+" の募集をキャンセルしました（実行: "+name+"）", roster), true
+	case attendance.NoticeKindPostponed, attendance.NoticeKindWeeklyAskDisabled:
 		return discord.Message{}, false
 	default:
 		return discord.Message{}, false
@@ -36,13 +46,19 @@ func renderCancelledNotice(reason attendance.CancelReason, roster attendance.Ros
 		content = "🛑 21:30 までに4人分の回答がそろわなかったため、今回はお流れです。"
 	case attendance.CancelReasonSaturdayCancelled:
 		content = "🛑 土曜回も予定がそろわなかったため、この回はお流れです。"
-	case attendance.CancelReasonNone, attendance.CancelReasonAbsent, attendance.CancelReasonManualCancelled:
+	case attendance.CancelReasonAbsent:
+		content = "🛑 今回は予定がそろわなかったため、お流れです。"
+	case attendance.CancelReasonNone, attendance.CancelReasonManualCancelled:
 		return discord.Message{}, false
 	default:
 		return discord.Message{}, false
 	}
+	return rosterNotice(content, roster), true
+}
+
+func rosterNotice(content string, roster attendance.Roster) discord.Message {
 	ids := roster.UserIDs()
-	return discord.Message{Content: mentionLine(ids) + "\n" + content, Mentions: discord.MentionUsers(ids...)}, true
+	return discord.Message{Content: mentionLine(ids) + "\n" + content, Mentions: discord.MentionUsers(ids...)}
 }
 
 func renderEventNotice(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {

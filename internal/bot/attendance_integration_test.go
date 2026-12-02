@@ -92,31 +92,26 @@ func awaitValue[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
-func TestManualAskThroughGateway(t *testing.T) {
-	t.Parallel()
-	store, db := integrationStore(t)
-	retries := &observedDeliveryStore{Store: store, failFirst: true, delivered: make(chan attendance.DeliveryConfirm, 3)}
+func startAttendanceBot(t *testing.T, writes EngineStore, store *postgres.Store, clock func() time.Time) (*Bot, *attendanceDiscord, discord.EventHandler) {
+	t.Helper()
 	dc := &attendanceDiscord{gateway: make(chan discord.EventHandler, 1), edits: make(chan discord.Message, 16)}
-	// Advance from a fixed JST instant so real timers reach their scheduled retries.
-	started := time.Now()
-	var clockAdvance atomic.Int64
 	opts := Options{
 		GuildID: testGuildID, ChannelID: testChannelID, Roster: testRoster(),
-		Clock: func() time.Time { return testNow.Add(time.Since(started) + time.Duration(clockAdvance.Load())) }, Logger: slog.New(slog.DiscardHandler),
+		Clock: clock, Logger: slog.New(slog.DiscardHandler),
 		CommandEnqueueDeadline: 5 * time.Second, InteractionWaitTimeout: 6 * time.Second, DiscordAckTimeout: time.Second,
 		DiscordSendTimeout: time.Second, MaxSleep: time.Hour, LoopBackoffInitial: time.Millisecond,
 		LoopBackoffMax: time.Second, ShutdownGrace: 5 * time.Second, ShutdownCancelWait: time.Second,
 	}
-	b := New(retries, store, dc, opts)
+	b := New(writes, store, dc, opts)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- b.Run(ctx, nil) }()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		if err := awaitValue(t, done); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	handle := awaitValue(t, dc.gateway)
 	deadline := time.Now().Add(5 * time.Second)
 	for runtimePhase(b.phase.Load()) != phaseReady {
@@ -125,6 +120,20 @@ func TestManualAskThroughGateway(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	return b, dc, handle
+}
+
+func TestManualAskThroughGateway(t *testing.T) {
+	t.Parallel()
+	store, db := integrationStore(t)
+	retries := &observedDeliveryStore{Store: store, failFirst: true, delivered: make(chan attendance.DeliveryConfirm, 3)}
+	// Advance from a fixed JST instant so real timers reach their scheduled retries.
+	started := time.Now()
+	var clockAdvance atomic.Int64
+	b, dc, handle := startAttendanceBot(t, retries, store, func() time.Time {
+		return testNow.Add(time.Since(started) + time.Duration(clockAdvance.Load()))
+	})
+	ctx, opts := t.Context(), b.opts
 	handle(ctx, command("ask"))
 	awaitValue(t, retries.delivered)
 
@@ -263,5 +272,109 @@ SELECT s.status, s.cancel_reason, n.status
 	awaitValue(t, s.delivered)
 	if calls := dc.recorded(); len(calls) != 1 || !strings.Contains(calls[0].msg.Content, "21:30 までに4人分の回答がそろわなかったため") {
 		t.Fatalf("startup posts: %+v", calls)
+	}
+}
+
+func TestConfirmationClosesPublicRecruitment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, confirmPrefix, footer, publicNotice string
+	}{
+		{"absence", "ask_absent:", "🛑 今回はお流れです。回答は締め切りました", "🛑 今回は予定がそろわなかったため、お流れです。"},
+		{"cancel", "cancel:", "🛑 この募集はキャンセルされました", "🛑 2026-11-27(金) の募集をキャンセルしました（実行: メンバーB）"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			store, _ := integrationStore(t)
+			writes := &observedDeliveryStore{Store: store, delivered: make(chan attendance.DeliveryConfirm, 2)}
+			b, dc, _ := startAttendanceBot(t, writes, store, func() time.Time { return testNow })
+			b.router.HandleInteraction(ctx, command("ask"))
+			ask := awaitValue(t, writes.delivered)
+			session, err := store.LoadActiveSession(ctx)
+			if err != nil || session == nil || session.ID != ask.SessionID {
+				t.Fatalf("active session = %+v, %v", session, err)
+			}
+
+			// Both entry points produce a private dialog.
+			open := command("cancel")
+			privateRoute := "EditReply"
+			if tc.name == "absence" {
+				open = button(ui.FormatAskCustomID(session.LegacyID, attendance.ChoiceAbsent))
+				open.MessageID = ask.MessageID
+				privateRoute = "FollowupEphemeral"
+			}
+			reply := func(in discord.Interaction, method string) discord.Message {
+				t.Helper()
+				before := len(dc.recorded())
+				b.router.HandleInteraction(ctx, in)
+				for _, call := range dc.recorded()[before:] {
+					if call.method == method {
+						return call.msg
+					}
+				}
+				t.Fatalf("missing %s for %+v", method, in)
+				return discord.Message{}
+			}
+			dialog := func() discord.Message {
+				t.Helper()
+				msg := reply(open, privateRoute)
+				if !strings.Contains(msg.Content, "2026-11-27(金)") || len(msg.Buttons) != 2 ||
+					msg.Buttons[0].CustomID != tc.confirmPrefix+session.LegacyID+":confirm" ||
+					msg.Buttons[1].CustomID != tc.confirmPrefix+session.LegacyID+":abort" {
+					t.Fatalf("wrong private dialog: %+v", msg)
+				}
+				return msg
+			}
+			press := func(id string) discord.Message {
+				in := button(id)
+				in.MessageEphemeral, in.UserID, in.MessageID = true, open.UserID, "987654321"
+				return reply(in, "EditReply")
+			}
+			if msg := press(dialog().Buttons[1].CustomID); !reflect.DeepEqual(msg, ui.ConfirmationAborted()) {
+				t.Fatalf("abort: %+v", msg)
+			}
+			view, _, err := store.LoadSessionView(ctx, session.ID)
+			if err != nil || view.Session.Status != attendance.StatusAsking || len(view.Responses) != 0 {
+				t.Fatalf("abort changed recruitment: %+v, %v", view, err)
+			}
+
+			confirm := dialog().Buttons[0].CustomID
+			result := press(confirm)
+			if len(result.Buttons) != 0 {
+				t.Fatalf("confirmation left buttons: %+v", result)
+			}
+			notice := awaitValue(t, writes.delivered)
+			if notice.IsInitialAsk || notice.SessionID != session.ID {
+				t.Fatalf("unexpected delivery: %+v", notice)
+			}
+			msg := awaitValue(t, dc.edits)
+			if !strings.HasSuffix(msg.Content, tc.footer) || len(msg.Buttons) != 5 {
+				t.Fatalf("public edit: %+v", msg)
+			}
+			for _, b := range msg.Buttons {
+				if !b.Disabled {
+					t.Fatalf("enabled button after closure: %+v", b)
+				}
+			}
+			if tc.name == "absence" && !strings.Contains(msg.Content, "メンバーA : 今回は欠席") {
+				t.Fatalf("missing response: %s", msg.Content)
+			}
+			replay := press(confirm)
+			if replay.Content == result.Content || len(replay.Buttons) != 0 {
+				t.Fatalf("repeat confirmation: %+v", replay)
+			}
+
+			var posts []discord.Message
+			for _, call := range dc.recorded() {
+				if call.method == "SendChannelMessage" {
+					posts = append(posts, call.msg)
+				}
+			}
+			if len(posts) != 2 || !strings.HasSuffix(posts[1].Content, tc.publicNotice) ||
+				!reflect.DeepEqual(posts[1].Mentions, discord.MentionUsers(testRoster().UserIDs()...)) {
+				t.Fatalf("public posts: %+v", posts)
+			}
+		})
 	}
 }

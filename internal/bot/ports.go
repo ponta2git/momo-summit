@@ -37,6 +37,7 @@ type Options struct {
 
 // ReadStore defines the read-only persistence operations used by router and renderer.
 type ReadStore interface {
+	LoadActiveSession(ctx context.Context) (*attendance.Session, error)
 	LoadStatusSnapshot(ctx context.Context, week attendance.WeekKey) (attendance.StatusSnapshot, error)
 	LoadSessionView(ctx context.Context, id attendance.SessionID) (attendance.SessionView, bool, error)
 	// Stats reports connection pool statistics without querying the DB.
@@ -45,6 +46,8 @@ type ReadStore interface {
 
 // EngineStore defines the coarse-grained atomic DB operations owned by the write engine.
 type EngineStore interface {
+	ConfirmAbsent(ctx context.Context, now time.Time, in attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error)
+	ConfirmCancel(ctx context.Context, now time.Time, in attendance.ConfirmCancelInput) (attendance.CommandOutcome, error)
 	Ask(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
 	Answer(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
 	ProcessDue(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error)

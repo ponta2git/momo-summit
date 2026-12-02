@@ -58,11 +58,7 @@ func (s *Store) Answer(ctx context.Context, now time.Time, in attendance.AnswerI
 
 	var out attendance.CommandOutcome
 	err := s.inTx(ctx, "answer", func(ctx context.Context, tx *sql.Tx) error {
-		var session attendance.Session
-		err := tx.QueryRowContext(ctx, `
-SELECT id::text, status, deadline_at, COALESCE(ask_message_id, '')
-  FROM public.sessions WHERE legacy_id = $1::text FOR UPDATE`, in.SessionLegacyID).Scan(
-			&session.ID, &session.Status, &session.DeadlineAt, &session.AskMessageID)
+		session, err := lockInteractionSession(ctx, tx, in.SessionLegacyID)
 		if errors.Is(err, sql.ErrNoRows) {
 			out.Kind = attendance.OutcomeRejectedNotFound
 			return nil
@@ -74,17 +70,7 @@ SELECT id::text, status, deadline_at, COALESCE(ask_message_id, '')
 		if out.Kind != attendance.OutcomeAccepted {
 			return nil
 		}
-		id, err := newCanonicalUUID()
-		if err != nil {
-			return err
-		}
-		const upsert = `
-INSERT INTO public.responses (id, legacy_id, session_id, member_id, choice, answered_at)
-VALUES ($1::uuid, $1::text, $2::uuid, (SELECT id FROM public.members WHERE user_id = $3::text),
-        $4::text, $5::timestamptz)
-ON CONFLICT (session_id, member_id) DO UPDATE
-   SET choice = EXCLUDED.choice, answered_at = EXCLUDED.answered_at`
-		if _, err := tx.ExecContext(ctx, upsert, id, string(session.ID), string(in.Actor), string(in.Choice), now); err != nil {
+		if err := saveResponse(ctx, tx, now, session.ID, in.Actor, in.Choice); err != nil {
 			return err
 		}
 		// Preserve the redraw target even if the commit reply is lost.
@@ -92,4 +78,19 @@ ON CONFLICT (session_id, member_id) DO UPDATE
 		return nil
 	})
 	return out, err
+}
+
+func saveResponse(ctx context.Context, tx *sql.Tx, now time.Time, id attendance.SessionID, actor attendance.MemberID, choice attendance.Choice) error {
+	responseID, err := newCanonicalUUID()
+	if err != nil {
+		return err
+	}
+	const upsert = `
+INSERT INTO public.responses (id, legacy_id, session_id, member_id, choice, answered_at)
+VALUES ($1::uuid, $1::text, $2::uuid, (SELECT id FROM public.members WHERE user_id = $3::text),
+        $4::text, $5::timestamptz)
+ON CONFLICT (session_id, member_id) DO UPDATE
+   SET choice = EXCLUDED.choice, answered_at = EXCLUDED.answered_at`
+	_, err = tx.ExecContext(ctx, upsert, responseID, string(id), string(actor), string(choice), now)
+	return err
 }

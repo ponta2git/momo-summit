@@ -72,6 +72,7 @@ type Interaction struct {
 	ChannelID         string
 	UserID            string
 	MessageID         string
+	MessageEphemeral  bool // component originated on a private interaction response
 	CommandName       string
 	HasCommandOptions bool // includes subcommands without arguments
 	CustomID          string
