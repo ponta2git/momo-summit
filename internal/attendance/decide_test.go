@@ -184,28 +184,133 @@ func TestSessionCheckAnswer(t *testing.T) {
 	}
 }
 
-func TestSessionCheckCancel(t *testing.T) {
+func TestSessionCheckAskingAndCancel(t *testing.T) {
 	t.Parallel()
 	deadline := time.Date(2026, time.November, 27, 21, 30, 0, 0, attendance.JST)
 	reminder := deadline.Add(time.Hour)
+	instants := []time.Time{
+		deadline.Add(-time.Nanosecond),
+		deadline,
+		reminder.Add(-time.Nanosecond),
+		reminder,
+		reminder.Add(time.Nanosecond),
+	}
+	const (
+		ok        = attendance.OutcomeAccepted
+		expired   = attendance.OutcomeRejectedExpired
+		notActive = attendance.OutcomeRejectedNotActive
+	)
 	for _, tc := range []struct {
-		status   attendance.Status
-		reminder *time.Time
-		cutoff   time.Time
+		status     attendance.Status
+		reminder   *time.Time
+		wantAsking [5]attendance.OutcomeKind
+		wantCancel [5]attendance.OutcomeKind
 	}{
-		{attendance.StatusAsking, nil, deadline},
-		{attendance.StatusDecided, &reminder, reminder},
-		{attendance.StatusDecided, nil, time.Time{}},
-		{attendance.StatusCompleted, &reminder, time.Time{}},
-		{attendance.StatusPostponed, nil, time.Time{}},
-		{attendance.StatusSkipped, nil, time.Time{}},
+		{
+			status:     attendance.Status(""),
+			wantAsking: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+			wantCancel: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+		},
+		{
+			status:     attendance.StatusAsking,
+			wantAsking: [5]attendance.OutcomeKind{ok, expired, expired, expired, expired},
+			wantCancel: [5]attendance.OutcomeKind{ok, expired, expired, expired, expired},
+		},
+		{
+			status:     attendance.StatusDecided,
+			reminder:   &reminder,
+			wantAsking: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+			wantCancel: [5]attendance.OutcomeKind{ok, ok, ok, expired, expired},
+		},
+		{
+			status:     attendance.StatusDecided,
+			wantAsking: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+			wantCancel: [5]attendance.OutcomeKind{expired, expired, expired, expired, expired},
+		},
+		{
+			status:     attendance.StatusCompleted,
+			reminder:   &reminder,
+			wantAsking: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+			wantCancel: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+		},
+		{
+			status:     attendance.StatusPostponed,
+			wantAsking: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+			wantCancel: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+		},
+		{
+			status:     attendance.StatusSkipped,
+			wantAsking: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+			wantCancel: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
+		},
 	} {
 		s := attendance.Session{Status: tc.status, DeadlineAt: deadline, ReminderAt: tc.reminder}
-		for _, at := range []time.Time{deadline.Add(-time.Microsecond), deadline, reminder.Add(-time.Microsecond), reminder, reminder.Add(time.Microsecond)} {
-			want := !tc.cutoff.IsZero() && at.Before(tc.cutoff)
-			got := s.CheckCancel(at.UTC()) == attendance.OutcomeAccepted
-			if got != want {
-				t.Fatalf("%s (reminder %v) at %v: accepted=%v, want %v", tc.status, tc.reminder, at, got, want)
+		for i, at := range instants {
+			if got := s.CheckAsking(at.UTC()); got != tc.wantAsking[i] {
+				t.Fatalf("CheckAsking(%s, reminder=%v, at=%v) = %s, want %s", tc.status, tc.reminder, at, got, tc.wantAsking[i])
+			}
+			if got := s.CheckCancel(at.UTC()); got != tc.wantCancel[i] {
+				t.Fatalf("CheckCancel(%s, reminder=%v, at=%v) = %s, want %s", tc.status, tc.reminder, at, got, tc.wantCancel[i])
+			}
+		}
+	}
+}
+
+func TestSessionCloseAbsentAndCancel(t *testing.T) {
+	t.Parallel()
+	date, err := attendance.ParseDate("2026-11-28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		canonicalID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
+		migratedID  = "22222222-3333-4444-8555-666666666666"
+		actor       = attendance.MemberID("323456789012345678")
+	)
+	for _, legacyID := range []string{string(canonicalID), migratedID} {
+		wantLegacyField := ""
+		if legacyID != string(canonicalID) {
+			wantLegacyField = legacyID
+		}
+		for _, source := range []attendance.Source{
+			attendance.SourceManual,
+			attendance.SourceWeeklyAuto,
+			attendance.SourcePostponed,
+			attendance.SourceLegacy,
+		} {
+			s := attendance.Session{
+				ID: canonicalID, LegacyID: legacyID, CandidateDate: date,
+				Source: source, Status: attendance.StatusAsking,
+			}
+
+			closed, notice := s.CloseAbsent()
+			wantAbsentReason := attendance.CancelReasonAbsent
+			if source == attendance.SourcePostponed {
+				wantAbsentReason = attendance.CancelReasonSaturdayCancelled
+			}
+			if closed.Status != attendance.StatusCompleted || closed.CancelReason != wantAbsentReason {
+				t.Fatalf("CloseAbsent(%s): session = (%s, %s), want (COMPLETED, %s)", source, closed.Status, closed.CancelReason, wantAbsentReason)
+			}
+			wantAbsentNotice := attendance.NoticePayload{
+				Kind:         attendance.NoticeKindCancelled,
+				SessionID:    canonicalID,
+				LegacyID:     wantLegacyField,
+				CancelReason: wantAbsentReason,
+			}
+			if notice.Kind != wantAbsentNotice.Kind || notice.SessionID != wantAbsentNotice.SessionID ||
+				notice.LegacyID != wantAbsentNotice.LegacyID || notice.CancelReason != wantAbsentNotice.CancelReason ||
+				notice.ActorUserID != "" || notice.CandidateDate != "" {
+				t.Fatalf("CloseAbsent(%s, legacy=%s): notice = %+v, want %+v", source, legacyID, notice, wantAbsentNotice)
+			}
+
+			cancelled, cancelNotice := s.CloseCancel(actor)
+			if cancelled.Status != attendance.StatusCompleted || cancelled.CancelReason != attendance.CancelReasonManualCancelled {
+				t.Fatalf("CloseCancel(%s): session = (%s, %s)", source, cancelled.Status, cancelled.CancelReason)
+			}
+			if cancelNotice.Kind != attendance.NoticeKindManualCancelled || cancelNotice.SessionID != canonicalID ||
+				cancelNotice.LegacyID != wantLegacyField || cancelNotice.CandidateDate != date.String() ||
+				cancelNotice.ActorUserID != actor || cancelNotice.CancelReason != "" {
+				t.Fatalf("CloseCancel(%s, legacy=%s): notice = %+v", source, legacyID, cancelNotice)
 			}
 		}
 	}
