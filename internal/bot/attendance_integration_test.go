@@ -279,9 +279,24 @@ func TestConfirmationClosesPublicRecruitment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, confirmPrefix, footer, publicNotice string
+		wantResult, wantReplay                    discord.Message
 	}{
-		{"absence", "ask_absent:", "🛑 今回はお流れです。回答は締め切りました", "🛑 今回は予定がそろわなかったため、お流れです。"},
-		{"cancel", "cancel:", "🛑 この募集はキャンセルされました", "🛑 2026-11-27(金) の募集をキャンセルしました（実行: メンバーB）"},
+		{
+			name:          "absence",
+			confirmPrefix: "ask_absent:",
+			footer:        "🛑 今回はお流れです。回答は締め切りました",
+			publicNotice:  "🛑 今回は予定がそろわなかったため、お流れです。",
+			wantResult:    ui.AbsentOutcomeMessage(attendance.OutcomeAccepted),
+			wantReplay:    ui.AbsentOutcomeMessage(attendance.OutcomeRejectedNotActive),
+		},
+		{
+			name:          "cancel",
+			confirmPrefix: "cancel:",
+			footer:        "🛑 この募集はキャンセルされました",
+			publicNotice:  "🛑 2026-11-27(金) の募集をキャンセルしました（実行: メンバーB）",
+			wantResult:    ui.CancelOutcomeMessage(attendance.OutcomeAccepted),
+			wantReplay:    ui.CancelOutcomeMessage(attendance.OutcomeRejectedNotActive),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -341,8 +356,8 @@ func TestConfirmationClosesPublicRecruitment(t *testing.T) {
 
 			confirm := dialog().Buttons[0].CustomID
 			result := press(confirm)
-			if len(result.Buttons) != 0 {
-				t.Fatalf("confirmation left buttons: %+v", result)
+			if !reflect.DeepEqual(result, tc.wantResult) {
+				t.Fatalf("confirmation reply = %+v, want %+v", result, tc.wantResult)
 			}
 			notice := awaitValue(t, writes.delivered)
 			if notice.IsInitialAsk || notice.SessionID != session.ID {
@@ -361,8 +376,8 @@ func TestConfirmationClosesPublicRecruitment(t *testing.T) {
 				t.Fatalf("missing response: %s", msg.Content)
 			}
 			replay := press(confirm)
-			if replay.Content == result.Content || len(replay.Buttons) != 0 {
-				t.Fatalf("repeat confirmation: %+v", replay)
+			if !reflect.DeepEqual(replay, tc.wantReplay) {
+				t.Fatalf("repeat confirmation = %+v, want %+v", replay, tc.wantReplay)
 			}
 
 			var posts []discord.Message

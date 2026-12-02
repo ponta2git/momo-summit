@@ -189,6 +189,12 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 	validCustomID := ui.FormatAskCustomID(testSessionID, attendance.ChoiceT2200)
 	ack := dcCall{method: "DeferUpdate"}
 	followup := func(msg discord.Message) dcCall { return dcCall{method: "FollowupEphemeral", msg: msg} }
+	edit := func(msg discord.Message) dcCall { return dcCall{method: "EditReply", msg: msg} }
+	ephemeralBtn := func(customID string) discord.Interaction {
+		in := button(customID)
+		in.MessageEphemeral = true
+		return in
+	}
 	with := func(mod func(*discord.Interaction)) discord.Interaction {
 		in := button(validCustomID)
 		mod(&in)
@@ -259,6 +265,30 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			in:    button(ui.FormatAskAbsentCustomID(testSessionID, ui.ConfirmDecisionConfirm)),
 			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectInvalidButton))},
 		},
+		{
+			name:  "cancel confirmation button on a public message",
+			phase: phaseReady,
+			in:    button(ui.FormatCancelCustomID(testSessionID, ui.ConfirmDecisionConfirm)),
+			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectInvalidButton))},
+		},
+		{
+			name:  "ephemeral confirmation button while draining edits dialog",
+			phase: phaseDraining,
+			in:    ephemeralBtn(ui.FormatCancelCustomID(testSessionID, ui.ConfirmDecisionConfirm)),
+			want:  []dcCall{ack, edit(ui.TryAgainLaterMessage())},
+		},
+		{
+			name:  "abort absence dialog edits dialog without DB",
+			phase: phaseReady,
+			in:    ephemeralBtn(ui.FormatAskAbsentCustomID(testSessionID, ui.ConfirmDecisionAbort)),
+			want:  []dcCall{ack, edit(ui.ConfirmationAborted())},
+		},
+		{
+			name:  "abort cancel dialog edits dialog without DB",
+			phase: phaseReady,
+			in:    ephemeralBtn(ui.FormatCancelCustomID(testSessionID, ui.ConfirmDecisionAbort)),
+			want:  []dcCall{ack, edit(ui.ConfirmationAborted())},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -277,26 +307,40 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 	}
 }
 
-func TestConfirmationPreviewRefusals(t *testing.T) {
+func TestConfirmationPreview(t *testing.T) {
 	t.Parallel()
 	const absent, cancel = ui.CustomActionAskAbsent, ui.CustomActionCancel
+	friday, _ := attendance.ParseDate("2026-11-27")
+	asking := attendance.Session{
+		LegacyID: testSessionID, CandidateDate: friday, Status: attendance.StatusAsking,
+		DeadlineAt: testNow.Add(time.Hour), AskMessageID: "723456789012345678",
+	}
+	decided := attendance.Session{
+		LegacyID: testSessionID, CandidateDate: friday, Status: attendance.StatusDecided,
+		DeadlineAt: testNow.Add(-time.Hour), ReminderAt: new(testNow.Add(time.Hour)),
+	}
 	for _, tc := range []struct {
 		name    string
 		action  ui.CustomActionKind
 		session *attendance.Session
-		want    attendance.OutcomeKind
+		readErr error
+		want    discord.Message
 	}{
-		{"no active recruitment", cancel, nil, attendance.OutcomeRejectedNotFound},
-		{"old recruitment", absent, &attendance.Session{LegacyID: "other"}, attendance.OutcomeRejectedNotFound},
-		{"unbound post", absent, &attendance.Session{LegacyID: testSessionID, Status: attendance.StatusAsking, DeadlineAt: testNow.Add(time.Hour)}, attendance.OutcomeRejectedPendingMsg},
-		{"duplicate public post", absent, &attendance.Session{LegacyID: testSessionID, Status: attendance.StatusAsking, DeadlineAt: testNow.Add(time.Hour), AskMessageID: "another"}, attendance.OutcomeRejectedStaleMsg},
-		{"deadline before message check", absent, &attendance.Session{LegacyID: testSessionID, Status: attendance.StatusAsking, DeadlineAt: testNow}, attendance.OutcomeRejectedExpired},
-		{"cancel at answer deadline", cancel, &attendance.Session{Status: attendance.StatusAsking, DeadlineAt: testNow}, attendance.OutcomeRejectedExpired},
-		{"cancel at reminder", cancel, &attendance.Session{Status: attendance.StatusDecided, ReminderAt: new(testNow)}, attendance.OutcomeRejectedExpired},
+		{"absent opens dialog", absent, &asking, nil, ui.AbsentConfirmDialog(asking)},
+		{"cancel asking opens dialog", cancel, &asking, nil, ui.CancelConfirmDialog(asking)},
+		{"cancel decided opens dialog", cancel, &decided, nil, ui.CancelConfirmDialog(decided)},
+		{"read failure reports read error", cancel, nil, errors.New("db down"), ui.ReadFailedMessage()},
+		{"no active recruitment", cancel, nil, nil, ui.CancelOutcomeMessage(attendance.OutcomeRejectedNotFound)},
+		{"old recruitment", absent, &attendance.Session{LegacyID: "other"}, nil, ui.AbsentOutcomeMessage(attendance.OutcomeRejectedNotFound)},
+		{"unbound post", absent, &attendance.Session{LegacyID: testSessionID, Status: attendance.StatusAsking, DeadlineAt: testNow.Add(time.Hour)}, nil, ui.AbsentOutcomeMessage(attendance.OutcomeRejectedPendingMsg)},
+		{"duplicate public post", absent, &attendance.Session{LegacyID: testSessionID, Status: attendance.StatusAsking, DeadlineAt: testNow.Add(time.Hour), AskMessageID: "another"}, nil, ui.AbsentOutcomeMessage(attendance.OutcomeRejectedStaleMsg)},
+		{"deadline before message check", absent, &attendance.Session{LegacyID: testSessionID, Status: attendance.StatusAsking, DeadlineAt: testNow}, nil, ui.AbsentOutcomeMessage(attendance.OutcomeRejectedExpired)},
+		{"cancel at answer deadline", cancel, &attendance.Session{Status: attendance.StatusAsking, DeadlineAt: testNow}, nil, ui.CancelOutcomeMessage(attendance.OutcomeRejectedExpired)},
+		{"cancel at reminder", cancel, &attendance.Session{Status: attendance.StatusDecided, ReminderAt: new(testNow)}, nil, ui.CancelOutcomeMessage(attendance.OutcomeRejectedExpired)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			reads := &fakeReads{}
+			reads := &fakeReads{err: tc.readErr}
 			if tc.session != nil {
 				reads.snapshot.ActiveSession = &attendance.SessionView{Session: *tc.session}
 			}
@@ -307,7 +351,7 @@ func TestConfirmationPreviewRefusals(t *testing.T) {
 				in, ack, method = button(ui.FormatAskCustomID(testSessionID, attendance.ChoiceAbsent)), "DeferUpdate", "FollowupEphemeral"
 			}
 			r.HandleInteraction(t.Context(), in)
-			assertCalls(t, dc, dcCall{method: ack}, dcCall{method: method, msg: ui.ConfirmationOutcome(tc.action, tc.want)})
+			assertCalls(t, dc, dcCall{method: ack}, dcCall{method: method, msg: tc.want})
 			if reads.reads.Load() != 1 || len(r.engine.cmdCh) != 0 {
 				t.Fatal("preview must use one read and no write")
 			}
@@ -475,6 +519,8 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 type fakeEngineStore struct {
 	askFn           func(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
 	answerFn        func(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
+	confirmAbsentFn func(ctx context.Context, now time.Time, in attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error)
+	confirmCancelFn func(ctx context.Context, now time.Time, in attendance.ConfirmCancelInput) (attendance.CommandOutcome, error)
 	processDueFn    func(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error)
 	cancelExpiredFn func(ctx context.Context, now time.Time, id string) error
 	scheduleFn      func(ctx context.Context) (attendance.WorkSchedule, error)
@@ -496,11 +542,17 @@ func (f *fakeEngineStore) Answer(ctx context.Context, now time.Time, in attendan
 	return attendance.CommandOutcome{}, nil
 }
 
-func (*fakeEngineStore) ConfirmAbsent(context.Context, time.Time, attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error) {
+func (f *fakeEngineStore) ConfirmAbsent(ctx context.Context, now time.Time, in attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error) {
+	if f.confirmAbsentFn != nil {
+		return f.confirmAbsentFn(ctx, now, in)
+	}
 	panic("unexpected absence confirmation")
 }
 
-func (*fakeEngineStore) ConfirmCancel(context.Context, time.Time, attendance.ConfirmCancelInput) (attendance.CommandOutcome, error) {
+func (f *fakeEngineStore) ConfirmCancel(ctx context.Context, now time.Time, in attendance.ConfirmCancelInput) (attendance.CommandOutcome, error) {
+	if f.confirmCancelFn != nil {
+		return f.confirmCancelFn(ctx, now, in)
+	}
 	panic("unexpected cancel confirmation")
 }
 
@@ -547,6 +599,11 @@ func TestRouterMutationsAndReplies(t *testing.T) {
 	edit := func(msg discord.Message) dcCall { return dcCall{method: "EditReply", msg: msg} }
 	followup := func(msg discord.Message) dcCall { return dcCall{method: "FollowupEphemeral", msg: msg} }
 	timeBtn := button(ui.FormatAskCustomID(testSessionID, attendance.ChoiceT2230))
+	confirmBtn := func(customID string) discord.Interaction {
+		in := button(customID)
+		in.MessageEphemeral = true
+		return in
+	}
 
 	tests := []struct {
 		name      string
@@ -587,6 +644,44 @@ func TestRouterMutationsAndReplies(t *testing.T) {
 				return attendance.CommandOutcome{Kind: attendance.OutcomeRejectedStaleMsg}, nil
 			}},
 			want: []dcCall{deferUpdate, followup(ui.CommandOutcomeMessage(attendance.OutcomeRejectedStaleMsg))},
+		},
+		{
+			name: "absence confirmation edits private dialog",
+			in:   confirmBtn(ui.FormatAskAbsentCustomID(testSessionID, ui.ConfirmDecisionConfirm)),
+			store: &fakeEngineStore{confirmAbsentFn: func(_ context.Context, _ time.Time, in attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error) {
+				if in.SessionLegacyID != testSessionID || in.Actor != testRoster().Members[0].UserID {
+					t.Errorf("ConfirmAbsent input = %+v", in)
+				}
+				return attendance.CommandOutcome{Kind: attendance.OutcomeAccepted, DirtySessionIDs: []attendance.SessionID{testSessionID}}, nil
+			}},
+			want: []dcCall{deferUpdate, edit(ui.AbsentOutcomeMessage(attendance.OutcomeAccepted))},
+		},
+		{
+			name: "expired absence confirmation reports refusal",
+			in:   confirmBtn(ui.FormatAskAbsentCustomID(testSessionID, ui.ConfirmDecisionConfirm)),
+			store: &fakeEngineStore{confirmAbsentFn: func(context.Context, time.Time, attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error) {
+				return attendance.CommandOutcome{Kind: attendance.OutcomeRejectedExpired}, nil
+			}},
+			want: []dcCall{deferUpdate, edit(ui.AbsentOutcomeMessage(attendance.OutcomeRejectedExpired))},
+		},
+		{
+			name: "cancel confirmation edits private dialog",
+			in:   confirmBtn(ui.FormatCancelCustomID(testSessionID, ui.ConfirmDecisionConfirm)),
+			store: &fakeEngineStore{confirmCancelFn: func(_ context.Context, _ time.Time, in attendance.ConfirmCancelInput) (attendance.CommandOutcome, error) {
+				if in.SessionLegacyID != testSessionID || in.Actor != testRoster().Members[0].UserID {
+					t.Errorf("ConfirmCancel input = %+v", in)
+				}
+				return attendance.CommandOutcome{Kind: attendance.OutcomeAccepted, DirtySessionIDs: []attendance.SessionID{testSessionID}}, nil
+			}},
+			want: []dcCall{deferUpdate, edit(ui.CancelOutcomeMessage(attendance.OutcomeAccepted))},
+		},
+		{
+			name: "inactive cancel confirmation reports cancel refusal",
+			in:   confirmBtn(ui.FormatCancelCustomID(testSessionID, ui.ConfirmDecisionConfirm)),
+			store: &fakeEngineStore{confirmCancelFn: func(context.Context, time.Time, attendance.ConfirmCancelInput) (attendance.CommandOutcome, error) {
+				return attendance.CommandOutcome{Kind: attendance.OutcomeRejectedNotActive}, nil
+			}},
+			want: []dcCall{deferUpdate, edit(ui.CancelOutcomeMessage(attendance.OutcomeRejectedNotActive))},
 		},
 		{
 			name: "db error reports uncertain outcome",

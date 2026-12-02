@@ -119,16 +119,23 @@ func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *dis
 		if !ok || in.HasCommandOptions {
 			return new(r.rejection(ctx, in, ui.RejectUnknownCommand))
 		}
-		if cmd == ui.CommandStatus {
+		switch cmd {
+		case ui.CommandStatus:
 			return new(r.statusReply(ctx, in))
-		}
-		if cmd == ui.CommandCancel {
-			return new(r.previewConfirmation(ctx, in, ui.CustomActionCancel, ""))
-		}
-		if cmd == ui.CommandAsk {
-			return r.mutate(ctx, in, ui.CustomActionAsk, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+		case ui.CommandCancel:
+			return new(r.previewCancel(ctx, in))
+		case ui.CommandAsk:
+			kind, errMsg := r.runCommand(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
 				return r.engine.store.Ask(txCtx, now, r.opts.ChannelID)
 			})
+			if errMsg != nil {
+				return errMsg
+			}
+			return new(ui.CommandOutcomeMessage(kind))
+		case ui.CommandCancelWeek:
+			return new(r.rejection(ctx, in, ui.RejectUnavailable))
+		default:
+			return new(r.rejection(ctx, in, ui.RejectUnknownCommand))
 		}
 	}
 	return new(r.rejection(ctx, in, ui.RejectUnavailable))
@@ -139,12 +146,19 @@ func (r *router) handleButton(ctx context.Context, in discord.Interaction, actio
 	switch action.Kind {
 	case ui.CustomActionAsk:
 		if action.Choice == attendance.ChoiceAbsent {
-			return new(r.previewConfirmation(ctx, in, ui.CustomActionAskAbsent, id))
+			return new(r.previewAbsent(ctx, in, id))
 		}
 		answer := attendance.AnswerInput{SessionLegacyID: id, MessageID: in.MessageID, Actor: actor, Choice: action.Choice}
-		return r.mutate(ctx, in, action.Kind, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+		kind, errMsg := r.runCommand(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
 			return r.engine.store.Answer(txCtx, now, answer)
 		})
+		if errMsg != nil {
+			return errMsg
+		}
+		if kind == attendance.OutcomeAccepted {
+			return nil // The committed answer is visible through the public redraw.
+		}
+		return new(ui.CommandOutcomeMessage(kind))
 	case ui.CustomActionAskAbsent, ui.CustomActionCancel:
 		if !in.MessageEphemeral {
 			return new(r.rejection(ctx, in, ui.RejectInvalidButton))
@@ -152,12 +166,22 @@ func (r *router) handleButton(ctx context.Context, in discord.Interaction, actio
 		if action.Decision == ui.ConfirmDecisionAbort {
 			return new(ui.ConfirmationAborted())
 		}
-		return r.mutate(ctx, in, action.Kind, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-			if action.Kind == ui.CustomActionAskAbsent {
+		if action.Kind == ui.CustomActionAskAbsent {
+			kind, errMsg := r.runCommand(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
 				return r.engine.store.ConfirmAbsent(txCtx, now, attendance.ConfirmAbsentInput{SessionLegacyID: id, Actor: actor})
+			})
+			if errMsg != nil {
+				return errMsg
 			}
+			return new(ui.AbsentOutcomeMessage(kind))
+		}
+		kind, errMsg := r.runCommand(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
 			return r.engine.store.ConfirmCancel(txCtx, now, attendance.ConfirmCancelInput{SessionLegacyID: id, Actor: actor})
 		})
+		if errMsg != nil {
+			return errMsg
+		}
+		return new(ui.CancelOutcomeMessage(kind))
 	case ui.CustomActionCancelWeek:
 		return new(r.rejection(ctx, in, ui.RejectUnavailable))
 	default:
@@ -165,56 +189,66 @@ func (r *router) handleButton(ctx context.Context, in discord.Interaction, actio
 	}
 }
 
-func (r *router) previewConfirmation(ctx context.Context, in discord.Interaction, action ui.CustomActionKind, legacyID string) discord.Message {
+func (r *router) loadActiveForPreview(ctx context.Context, in discord.Interaction) (*attendance.Session, time.Time, *discord.Message) {
 	now := r.engine.snapshotNow()
 	session, err := r.reads.LoadActiveSession(ctx)
 	if err != nil {
 		r.log.WarnContext(ctx, "confirmation preview failed", slog.Any("interaction", in), slog.Any("error", err))
-		return ui.ReadFailedMessage()
+		return nil, time.Time{}, new(ui.ReadFailedMessage())
 	}
-	if session == nil || (action == ui.CustomActionAskAbsent && legacyID != session.LegacyID) {
-		return ui.ConfirmationOutcome(action, attendance.OutcomeRejectedNotFound)
-	}
-	var k attendance.OutcomeKind
-	if action == ui.CustomActionAskAbsent {
-		k = session.CheckAnswer(now, in.MessageID)
-	} else {
-		k = session.CheckCancel(now)
-	}
-	if k != attendance.OutcomeAccepted {
-		return ui.ConfirmationOutcome(action, k)
-	}
-	return ui.ConfirmationDialog(action, *session)
+	return session, now, nil
 }
 
-func (r *router) mutate(ctx context.Context, in discord.Interaction, action ui.CustomActionKind, exec func(context.Context, time.Time) (attendance.CommandOutcome, error)) *discord.Message {
+func (r *router) previewAbsent(ctx context.Context, in discord.Interaction, legacyID string) discord.Message {
+	session, now, errMsg := r.loadActiveForPreview(ctx, in)
+	if errMsg != nil {
+		return *errMsg
+	}
+	if session == nil || session.LegacyID != legacyID {
+		return ui.AbsentOutcomeMessage(attendance.OutcomeRejectedNotFound)
+	}
+	if k := session.CheckAnswer(now, in.MessageID); k != attendance.OutcomeAccepted {
+		return ui.AbsentOutcomeMessage(k)
+	}
+	return ui.AbsentConfirmDialog(*session)
+}
+
+func (r *router) previewCancel(ctx context.Context, in discord.Interaction) discord.Message {
+	session, now, errMsg := r.loadActiveForPreview(ctx, in)
+	if errMsg != nil {
+		return *errMsg
+	}
+	if session == nil {
+		return ui.CancelOutcomeMessage(attendance.OutcomeRejectedNotFound)
+	}
+	if k := session.CheckCancel(now); k != attendance.OutcomeAccepted {
+		return ui.CancelOutcomeMessage(k)
+	}
+	return ui.CancelConfirmDialog(*session)
+}
+
+func (r *router) runCommand(ctx context.Context, in discord.Interaction, exec func(context.Context, time.Time) (attendance.CommandOutcome, error)) (attendance.OutcomeKind, *discord.Message) {
 	result, queued, draining := r.engine.Enqueue(exec)
 	if draining {
-		return new(ui.TryAgainLaterMessage())
+		return "", new(ui.TryAgainLaterMessage())
 	}
 	if !queued {
-		return new(ui.BusyMessage())
+		return "", new(ui.BusyMessage())
 	}
 	reply := waitCommandReply(result, r.engine.Done(), r.opts.InteractionWaitTimeout)
 	if reply.busy {
-		return new(ui.BusyMessage())
+		return "", new(ui.BusyMessage())
 	}
 	if reply.restarting {
-		return new(ui.TryAgainLaterMessage())
+		return "", new(ui.TryAgainLaterMessage())
 	}
 	if reply.err != nil {
 		r.log.WarnContext(ctx, "command outcome uncertain", slog.Any("interaction", in), slog.Any("error", reply.err))
-		return new(ui.UncertainOutcomeMessage())
+		return "", new(ui.UncertainOutcomeMessage())
 	}
 	memberNo, _ := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID))
 	r.log.InfoContext(ctx, "attendance command processed", slog.Int("member_no", memberNo), slog.String("outcome", string(reply.outcome.Kind)))
-	if action == ui.CustomActionCancel || action == ui.CustomActionAskAbsent {
-		return new(ui.ConfirmationOutcome(action, reply.outcome.Kind))
-	}
-	if in.Kind == discord.InteractionKindComponent && reply.outcome.Kind == attendance.OutcomeAccepted {
-		return nil // The committed answer is visible through the public redraw.
-	}
-	return new(ui.CommandOutcomeMessage(reply.outcome.Kind))
+	return reply.outcome.Kind, nil
 }
 
 func (r *router) entryRejection(in discord.Interaction) ui.RejectReason {
@@ -236,7 +270,7 @@ func (r *router) rejection(ctx context.Context, in discord.Interaction, reason u
 }
 
 func (r *router) statusReply(ctx context.Context, in discord.Interaction) discord.Message {
-	now := r.opts.Clock().In(attendance.JST).Truncate(time.Microsecond)
+	now := r.engine.snapshotNow()
 	snap, err := r.reads.LoadStatusSnapshot(ctx, attendance.WeekKeyFromTime(now))
 	if err != nil {
 		r.log.WarnContext(ctx, "status snapshot failed", slog.Any("interaction", in), slog.Any("error", err))
