@@ -148,30 +148,44 @@ func TestEngineDeliverPendingConfirmAndDrain(t *testing.T) {
 
 func TestEngineBindsSentRecruitmentBeforeQueuedCancellation(t *testing.T) {
 	t.Parallel()
-	store := &fakeEngineStore{}
-	bound := false
-	store.completeFn = func(context.Context, time.Time, attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error) {
-		bound = true
-		return attendance.DeliveryConfirmOutcome{Kind: attendance.DeliveryConfirmed}, nil
-	}
-	e := newEngine(store, &fakeDiscord{}, nil, Options{
-		Clock: time.Now, Logger: slog.New(slog.DiscardHandler), MaxSleep: time.Hour, CommandEnqueueDeadline: time.Minute,
-	})
-	e.pending = &attendance.DeliveryConfirm{NotificationID: "sent-ask", SessionID: testSessionID, MessageID: "1", IsInitialAsk: true}
-	reply, _, _ := e.Enqueue(func(context.Context, time.Time) (attendance.CommandOutcome, error) {
-		if !bound {
-			return attendance.CommandOutcome{}, errors.New("cancel overtook the pending delivery confirmation")
+	synctest.Test(t, func(t *testing.T) {
+		var attempts int
+		bound := false
+		store := &fakeEngineStore{
+			completeFn: func(context.Context, time.Time, attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error) {
+				attempts++
+				if attempts == 1 {
+					return attendance.DeliveryConfirmOutcome{}, errors.New("temporary DB failure")
+				}
+				bound = true
+				return attendance.DeliveryConfirmOutcome{Kind: attendance.DeliveryConfirmed}, nil
+			},
 		}
-		return attendance.CommandOutcome{Kind: attendance.OutcomeAccepted}, nil
+		e := newEngine(store, &fakeDiscord{}, nil, Options{
+			Clock:                  time.Now,
+			Logger:                 slog.New(slog.DiscardHandler),
+			MaxSleep:               time.Hour,
+			CommandEnqueueDeadline: time.Minute,
+			LoopBackoffInitial:     10 * time.Millisecond,
+			LoopBackoffMax:         10 * time.Millisecond,
+		})
+		e.pending = &attendance.DeliveryConfirm{NotificationID: "sent-ask", SessionID: testSessionID, MessageID: "1", IsInitialAsk: true}
+		reply, _, _ := e.Enqueue(func(context.Context, time.Time) (attendance.CommandOutcome, error) {
+			if !bound {
+				return attendance.CommandOutcome{}, errors.New("cancel overtook the pending delivery confirmation")
+			}
+			return attendance.CommandOutcome{Kind: attendance.OutcomeAccepted}, nil
+		})
+		go e.Run(t.Context(), nil)
+		defer func() {
+			close(e.stopCh)
+			<-e.Done()
+		}()
+		res := <-reply
+		if res.err != nil || res.outcome.Kind != attendance.OutcomeAccepted || attempts != 2 {
+			t.Fatalf("queued cancel = %+v (confirm attempts = %d)", res, attempts)
+		}
 	})
-	go e.Run(t.Context(), nil)
-	defer func() {
-		close(e.stopCh)
-		<-e.Done()
-	}()
-	if res := awaitValue(t, reply); res.err != nil || res.outcome.Kind != attendance.OutcomeAccepted {
-		t.Fatalf("queued cancel: %+v", res)
-	}
 }
 
 func TestEngineDeliverFailureClassification(t *testing.T) {
