@@ -26,6 +26,11 @@ func TestCancelDecidedRetiresOnlyItsUnsentNotices(t *testing.T) {
 	})
 	legacy := uuid.NewString()
 	mustExec(t, db, "UPDATE public.sessions SET legacy_id=$1", legacy)
+	if active, err := store.LoadActiveSession(ctx); err != nil || active == nil || active.LegacyID != legacy ||
+		active.DeadlineAt.Location() != attendance.JST || active.ReminderAt == nil ||
+		!active.ReminderAt.Equal(reminder) || active.ReminderAt.Location() != attendance.JST {
+		t.Fatalf("LoadActiveSession = %+v, %v", active, err)
+	}
 	week := attendance.WeekKeyFromTime(now)
 	insertWeeklySchedule(t, db, week.String(), id, nil, "")
 	for _, row := range []notificationFixture{

@@ -57,13 +57,19 @@ SELECT id::text, legacy_id, source, candidate_date_iso::text, status, deadline_a
 func readInteractionSession(row *sql.Row) (attendance.Session, error) {
 	var session attendance.Session
 	var date string
+	var reminderAt sql.NullTime
 	if err := row.Scan(&session.ID, &session.LegacyID, &session.Source, &date, &session.Status,
-		&session.DeadlineAt, &session.ReminderAt, &session.AskMessageID); err != nil {
+		&session.DeadlineAt, &reminderAt, &session.AskMessageID); err != nil {
 		return session, err
 	}
 	var err error
 	session.CandidateDate, err = attendance.ParseDate(date)
-	return session, err
+	if err != nil {
+		return attendance.Session{}, &Error{Op: "decode_session_candidate_date", Kind: ErrorKindInternal}
+	}
+	session.DeadlineAt = session.DeadlineAt.In(attendance.JST)
+	session.ReminderAt = jstPtr(reminderAt)
+	return session, nil
 }
 
 func lockInteractionSession(ctx context.Context, tx *sql.Tx, legacyID string) (attendance.Session, error) {
