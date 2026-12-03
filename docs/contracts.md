@@ -50,6 +50,7 @@ Discord の応答期限（3 秒）に間に合わせつつ、起動時の DB 復
 | 進行中募集のキャンセル確認 | `cancel:<sessionId>:<confirm\|abort>` |
 | 週次停止の確認 | `cancel_week:<weekKey>:<nonce>:<confirm\|abort>` |
 
+- 公開の欠席ボタンは保存済みの `ask_message_id` を照合して、実行者だけに確認を表示する。欠席・キャンセルの確定では、確認先のメッセージ ID は照合せず、ボタンに固定した Session の状態と期限を再検証する。取りやめでも確定でも、確認メッセージを結果の文面に更新してボタンを外す。
 - `/cancel` の確認ボタンには作成時の対象 `<sessionId>` を埋め込み、確定時に対象が進行中 2 状態かつ期限未満（`ASKING` なら `now < deadline_at`、`DECIDED` なら `now < reminder_at`）でなければ副作用なしで拒否する。
 - `/cancel_week` の確認ボタンには作成時の `<weekKey>` を埋め込み、確定時の現在週と照合する。
 

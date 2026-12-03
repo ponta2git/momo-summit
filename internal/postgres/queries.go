@@ -48,6 +48,53 @@ SELECT latest.id::text, COALESCE(parent.id::text, '')
    AND parent.source <> 'legacy'`
 )
 
+// Interaction previews and confirmations read the same fields. Only the
+// write path locks, and it addresses exactly the legacy ID shown in the dialog.
+const selectInteractionSession = `
+SELECT id::text, legacy_id, source, candidate_date_iso::text, status, deadline_at, reminder_at, COALESCE(ask_message_id, '')
+  FROM public.sessions`
+
+func readInteractionSession(row *sql.Row) (attendance.Session, error) {
+	var session attendance.Session
+	var date string
+	var reminderAt sql.NullTime
+	if err := row.Scan(&session.ID, &session.LegacyID, &session.Source, &date, &session.Status,
+		&session.DeadlineAt, &reminderAt, &session.AskMessageID); err != nil {
+		return session, err
+	}
+	var err error
+	session.CandidateDate, err = attendance.ParseDate(date)
+	if err != nil {
+		return attendance.Session{}, &Error{Op: "decode_session_candidate_date", Kind: ErrorKindInternal}
+	}
+	session.DeadlineAt = session.DeadlineAt.In(attendance.JST)
+	session.ReminderAt = jstPtr(reminderAt)
+	return session, nil
+}
+
+func lockInteractionSession(ctx context.Context, tx *sql.Tx, legacyID string) (attendance.Session, error) {
+	return readInteractionSession(tx.QueryRowContext(ctx, selectInteractionSession+`
+ WHERE legacy_id = $1::text FOR UPDATE`, legacyID))
+}
+
+// LoadActiveSession reads the current target for an ephemeral confirmation preview.
+func (s *Store) LoadActiveSession(ctx context.Context) (*attendance.Session, error) {
+	var session attendance.Session
+	err := s.withReadSlot(ctx, "load_active_session", func(ctx context.Context) error {
+		var err error
+		session, err = readInteractionSession(s.db.QueryRowContext(ctx, selectInteractionSession+`
+ WHERE status IN ('ASKING', 'DECIDED')`))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil || session.ID == "" {
+		return nil, err
+	}
+	return &session, nil
+}
+
 // LoadStatusSnapshot reads this week's Friday auto-ask schedule and the active
 // session with its responses from one consistent snapshot for /status.
 func (s *Store) LoadStatusSnapshot(ctx context.Context, week attendance.WeekKey) (attendance.StatusSnapshot, error) {

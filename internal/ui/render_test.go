@@ -260,6 +260,18 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 		if !ok {
 			t.Fatal("valid cancelled notice rejected")
 		}
+		manualCancelMsg, ok := ui.RenderNotice(attendance.NoticePayload{
+			Kind:          attendance.NoticeKindManualCancelled,
+			SessionID:     session.ID,
+			CandidateDate: session.CandidateDate.String(),
+			ActorUserID:   actor.UserID,
+		}, roster)
+		if !ok {
+			t.Fatal("valid manual cancel notice rejected")
+		}
+		if !strings.Contains(manualCancelMsg.Content, "（実行: "+actor.DisplayName+"）") {
+			t.Fatalf("manual cancel seed=(%d,%d) trial=%d: missing actor %q", seed1, seed2, trial, actor.DisplayName)
+		}
 		statusMsg := ui.RenderStatus(now, snap, roster)
 		if !strings.Contains(statusMsg.Content, "停止済み（実行: "+actor.DisplayName+"）") {
 			t.Fatalf("private status seed=(%d,%d) trial=%d: missing weekly stop actor %q", seed1, seed2, trial, actor.DisplayName)
@@ -277,6 +289,7 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 			{"decided notice", decidedMsg, membersOnly, " : 23:00", true},
 			{"reminder notice", reminderMsg, membersOnly, "", false},
 			{"cancelled notice", cancelledMsg, membersOnly, "", false},
+			{"manual cancel notice", manualCancelMsg, membersOnly, "", false},
 			{"private status", statusMsg, discord.MentionNone(), " : 未回答", true},
 		} {
 			if !reflect.DeepEqual(tc.msg.Mentions, tc.want) {
@@ -448,6 +461,75 @@ func TestRejectMessages(t *testing.T) {
 	}
 }
 
+func TestConfirmationMessages(t *testing.T) {
+	t.Parallel()
+	s := askingSession(t, "2026-04-24")
+	s.LegacyID = "22222222-3333-4444-8555-666666666666"
+
+	for _, tc := range []struct {
+		name        string
+		msg         discord.Message
+		wantContent string
+		wantKind    ui.CustomActionKind
+		wantConfirm string
+	}{
+		{
+			name:        "absent dialog",
+			msg:         ui.AbsentConfirmDialog(s),
+			wantContent: "2026-04-24(金) の回を欠席しますか？ 確定すると、この回はお流れになります。",
+			wantKind:    ui.CustomActionAskAbsent,
+			wantConfirm: "欠席を確定する",
+		},
+		{
+			name:        "cancel dialog",
+			msg:         ui.CancelConfirmDialog(s),
+			wantContent: "2026-04-24(金) の募集をキャンセルしますか？",
+			wantKind:    ui.CustomActionCancel,
+			wantConfirm: "募集をキャンセルする",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.msg.Content != tc.wantContent || !reflect.DeepEqual(tc.msg.Mentions, discord.MentionNone()) {
+				t.Fatalf("dialog = %+v, want content %q without mentions", tc.msg, tc.wantContent)
+			}
+			if len(tc.msg.Buttons) != 2 {
+				t.Fatalf("buttons = %+v, want 2", tc.msg.Buttons)
+			}
+			confirm, abort := tc.msg.Buttons[0], tc.msg.Buttons[1]
+			if confirm.Label != tc.wantConfirm || confirm.Style != discord.ButtonStyleDanger || confirm.Disabled {
+				t.Errorf("confirm button = %+v", confirm)
+			}
+			if abort.Label != "取りやめる" || abort.Style != discord.ButtonStyleSecondary || abort.Disabled {
+				t.Errorf("abort button = %+v", abort)
+			}
+			parsedConfirm, err := ui.ParseCustomID(confirm.CustomID)
+			if err != nil || parsedConfirm.Kind != tc.wantKind || parsedConfirm.SessionLegacyID != s.LegacyID || parsedConfirm.Decision != ui.ConfirmDecisionConfirm {
+				t.Errorf("confirm custom_id %q parsed as (%+v, %v)", confirm.CustomID, parsedConfirm, err)
+			}
+			parsedAbort, err := ui.ParseCustomID(abort.CustomID)
+			if err != nil || parsedAbort.Kind != tc.wantKind || parsedAbort.SessionLegacyID != s.LegacyID || parsedAbort.Decision != ui.ConfirmDecisionAbort {
+				t.Errorf("abort custom_id %q parsed as (%+v, %v)", abort.CustomID, parsedAbort, err)
+			}
+		})
+	}
+
+	checkPlain := func(name string, got discord.Message, want string) {
+		t.Helper()
+		if got.Content != want || !reflect.DeepEqual(got.Mentions, discord.MentionNone()) || len(got.Buttons) != 0 {
+			t.Errorf("%s = %+v, want plain %q", name, got, want)
+		}
+	}
+	checkPlain("aborted", ui.ConfirmationAborted(), "操作を取りやめました。")
+	checkPlain("absent accepted", ui.AbsentOutcomeMessage(attendance.OutcomeAccepted), "欠席を確定しました。")
+	checkPlain("absent expired", ui.AbsentOutcomeMessage(attendance.OutcomeRejectedExpired), "回答締切の 21:30 を過ぎています。")
+	checkPlain("absent closed", ui.AbsentOutcomeMessage(attendance.OutcomeRejectedNotActive), "この募集の回答受付は終了しています。")
+	checkPlain("cancel accepted", ui.CancelOutcomeMessage(attendance.OutcomeAccepted), "募集をキャンセルしました。")
+	checkPlain("cancel not found", ui.CancelOutcomeMessage(attendance.OutcomeRejectedNotFound), "キャンセルできる進行中の募集がありません。")
+	checkPlain("cancel not active", ui.CancelOutcomeMessage(attendance.OutcomeRejectedNotActive), "キャンセルできる進行中の募集がありません。")
+	checkPlain("cancel expired", ui.CancelOutcomeMessage(attendance.OutcomeRejectedExpired), "この募集のキャンセル期限に達しました。")
+}
+
 func TestRenderInitialAsk(t *testing.T) {
 	t.Parallel()
 	roster := testRoster()
@@ -535,6 +617,13 @@ func TestRenderEventNotices(t *testing.T) {
 	p.CancelReason = attendance.CancelReasonSaturdayCancelled
 	check("🛑 土曜回も予定がそろわなかったため、この回はお流れです。")
 
+	p.CancelReason = attendance.CancelReasonAbsent
+	check("🛑 今回は予定がそろわなかったため、お流れです。")
+	p = attendance.NoticePayload{SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, CandidateDate: "2026-04-24", ActorUserID: roster.Members[0].UserID}
+	check("🛑 2026-04-24(金) の募集をキャンセルしました（実行: メンバーA）")
+	p.ActorUserID = "7"
+	check("🛑 2026-04-24(金) の募集をキャンセルしました（実行: <@7>）")
+
 	zeroTime := time.Time{}
 	dupParticipants := baseParticipants()
 	dupParticipants[0].MemberID = dupParticipants[1].MemberID
@@ -551,6 +640,8 @@ func TestRenderEventNotices(t *testing.T) {
 		"absent in decided":     {SessionID: testSessionID, Kind: attendance.NoticeKindDecided, StartAt: &start, Participants: absentChoice},
 		"bad legacy id":         {SessionID: testSessionID, LegacyID: "bad", Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonDeadlineUnanswered},
 		"empty cancel reason":   {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonNone},
+		"missing cancel date":   {SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, ActorUserID: "42"},
+		"invalid cancel actor":  {SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, CandidateDate: "2026-04-24", ActorUserID: "@everyone"},
 		"manual cancel reason":  {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonManualCancelled},
 	} {
 		if _, ok := ui.RenderNotice(bad, roster); ok {

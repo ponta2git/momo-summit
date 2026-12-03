@@ -132,10 +132,16 @@ func (e *engine) Run(workCtx context.Context, onReady func()) {
 	}()
 
 	for !isClosed(e.stopCh) {
+		// Finish binding an already-sent post before /cancel can retire its
+		// outbox row. Otherwise there is no saved message ID for the redraw.
+		commands := e.cmdCh
+		if e.pending != nil {
+			commands = nil
+		}
 		select {
 		case <-e.stopCh:
 			return
-		case cmd := <-e.cmdCh:
+		case cmd := <-commands:
 			e.runSingleCommand(workCtx, cmd)
 			continue
 		case <-e.wakeCh:
@@ -148,7 +154,7 @@ func (e *engine) Run(workCtx context.Context, onReady func()) {
 
 		// Yield between delivery units even when both wake and command are ready.
 		select {
-		case cmd := <-e.cmdCh:
+		case cmd := <-commands:
 			e.runSingleCommand(workCtx, cmd)
 		default:
 		}

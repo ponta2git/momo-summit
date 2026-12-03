@@ -157,16 +157,22 @@ func TestInteractionEventHandlerConvertsCommandsAndButtons(t *testing.T) {
 	handle(nil, gateway.EventTypeInteractionCreate, 2,
 		decodeInteraction(t, interactionPayload(3, `{"component_type": 2, "custom_id": "ask:abc:t2200"}`,
 			`"message": {"id": "623456789012345678", "channel_id": "`+testChannelID+`", "content": "", "author": {"id": "1", "username": "bot"}, "timestamp": "2026-01-01T00:00:00Z"},`)))
+	handle(nil, gateway.EventTypeInteractionCreate, 3,
+		decodeInteraction(t, interactionPayload(3, `{"component_type": 2, "custom_id": "cancel:abc:confirm"}`,
+			`"message": {"id": "7", "channel_id": "`+testChannelID+`", "flags": 64, "timestamp": "2026-01-01T00:00:00Z"},`)))
 	// Other events and select menus are not interactions the bot answers.
 	handle(nil, gateway.EventTypeReady, 3, gateway.EventReady{})
 	handle(nil, gateway.EventTypeInteractionCreate, 4,
 		decodeInteraction(t, interactionPayload(3, `{"component_type": 3, "custom_id": "menu", "values": []}`,
 			`"message": {"id": "623456789012345678", "channel_id": "`+testChannelID+`", "content": "", "author": {"id": "1", "username": "bot"}, "timestamp": "2026-01-01T00:00:00Z"},`)))
 
-	if len(got) != 2 {
-		t.Fatalf("handled %d interactions, want 2: %+v", len(got), got)
+	if len(got) != 3 {
+		t.Fatalf("handled %d interactions, want 3: %+v", len(got), got)
 	}
 	cmd, btn := got[0], got[1]
+	if btn.MessageEphemeral || !got[2].MessageEphemeral {
+		t.Fatal("public and ephemeral button origins were not preserved")
+	}
 	if cmd.Kind != InteractionKindCommand || cmd.CommandName != "status" || cmd.HasCommandOptions || cmd.CustomID != "" || cmd.MessageID != "" {
 		t.Errorf("command interaction = %+v", cmd)
 	}

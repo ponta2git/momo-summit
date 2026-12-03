@@ -50,13 +50,34 @@ func StartSlot(roster Roster, responses []Response) (Slot, bool) {
 	return latest, latest != ""
 }
 
-// CheckAnswer checks a public answer button against the locked session.
-func (s Session) CheckAnswer(now time.Time, messageID string) OutcomeKind {
-	switch {
-	case s.Status != StatusAsking:
+// CheckAsking checks the shared cutoff for answers and confirmed absences.
+func (s Session) CheckAsking(now time.Time) OutcomeKind {
+	if s.Status != StatusAsking {
 		return OutcomeRejectedNotActive
-	case !now.Before(s.DeadlineAt):
+	}
+	if !now.Before(s.DeadlineAt) {
 		return OutcomeRejectedExpired
+	}
+	return OutcomeAccepted
+}
+
+// CheckCancel checks the cutoff for the session's current phase.
+func (s Session) CheckCancel(now time.Time) OutcomeKind {
+	if s.Status != StatusDecided {
+		return s.CheckAsking(now)
+	}
+	if s.ReminderAt == nil || !now.Before(*s.ReminderAt) {
+		return OutcomeRejectedExpired
+	}
+	return OutcomeAccepted
+}
+
+// CheckAnswer also verifies that a public button belongs to the bound post.
+func (s Session) CheckAnswer(now time.Time, messageID string) OutcomeKind {
+	if k := s.CheckAsking(now); k != OutcomeAccepted {
+		return k
+	}
+	switch {
 	case s.AskMessageID == "":
 		return OutcomeRejectedPendingMsg
 	case s.AskMessageID != messageID:
@@ -89,13 +110,8 @@ func (v SessionView) SettleDue(now time.Time, roster Roster) (DueTransition, boo
 		participants, ok := rosterParticipants(v.Responses, roster)
 		slot, slotOK := StartSlot(roster, v.Responses)
 		if !ok || !slotOK {
-			s.Status, s.CancelReason = StatusCompleted, CancelReasonDeadlineUnanswered
-			if s.Source == SourcePostponed {
-				s.CancelReason = CancelReasonSaturdayCancelled
-			}
-			notice := sessionNotice(s, NoticeKindCancelled)
-			notice.CancelReason = s.CancelReason
-			return DueTransition{Session: s, Notice: &notice}, true
+			closed, notice := s.closeCancelled(CancelReasonDeadlineUnanswered)
+			return DueTransition{Session: closed, Notice: &notice}, true
 		}
 		s.DecidedStartAt = new(StartTimeOf(s.CandidateDate, slot))
 		s.ReminderAt = new(ReminderOf(s.CandidateDate, slot))
@@ -142,6 +158,32 @@ func (v SessionView) SettleDue(now time.Time, roster Roster) (DueTransition, boo
 	default:
 		return DueTransition{}, false
 	}
+}
+
+// CloseAbsent transitions an asking session to COMPLETED for an absence
+// confirmation and builds its mandatory public cancellation notice.
+func (s Session) CloseAbsent() (Session, NoticePayload) {
+	return s.closeCancelled(CancelReasonAbsent)
+}
+
+// CloseCancel transitions an active session to COMPLETED for /cancel and
+// builds its mandatory public cancellation notice.
+func (s Session) CloseCancel(actor MemberID) (Session, NoticePayload) {
+	s.Status, s.CancelReason = StatusCompleted, CancelReasonManualCancelled
+	p := sessionNotice(s, NoticeKindManualCancelled)
+	p.CandidateDate = s.CandidateDate.String()
+	p.ActorUserID = actor
+	return s, p
+}
+
+func (s Session) closeCancelled(reason CancelReason) (Session, NoticePayload) {
+	s.Status, s.CancelReason = StatusCompleted, reason
+	if s.Source == SourcePostponed {
+		s.CancelReason = CancelReasonSaturdayCancelled
+	}
+	p := sessionNotice(s, NoticeKindCancelled)
+	p.CancelReason = s.CancelReason
+	return s, p
 }
 
 func sessionNotice(s Session, kind NoticeKind) NoticePayload {

@@ -82,13 +82,21 @@ func requeueRecentFailed(ctx context.Context, tx *sql.Tx, now time.Time) (int, e
 
 // cancelClosedAsk retires only the unsent recruitment post for this session.
 func cancelClosedAsk(ctx context.Context, tx *sql.Tx, now time.Time, legacyID string) error {
+	return cancelSessionNotices(ctx, tx, now, legacyID, attendance.NotificationCancelSessionClosed, attendance.NoticeKindAsk)
+}
+
+func cancelSessionNotices(ctx context.Context, tx *sql.Tx, now time.Time, legacyID string, reason attendance.NotificationCancelReason, kinds ...attendance.NoticeKind) error {
+	keys := make([]string, len(kinds))
+	for i, kind := range kinds {
+		keys[i] = attendance.SessionDedupeKey(legacyID, kind)
+	}
 	_, err := tx.ExecContext(ctx, `
 UPDATE public.discord_notifications
    SET status = 'CANCELLED', cancel_reason = $3::text,
        terminal_at = $2::timestamptz, updated_at = $2::timestamptz
- WHERE family = 'attendance' AND dedupe_key = $1::text
+ WHERE family = 'attendance' AND dedupe_key = ANY($1::text[])
    AND (status = 'PENDING' OR (status = 'FAILED' AND purged_at IS NULL))`,
-		attendance.SessionDedupeKey(legacyID, attendance.NoticeKindAsk), now, string(attendance.NotificationCancelSessionClosed))
+		keys, now, string(reason))
 	return err
 }
 

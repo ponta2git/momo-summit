@@ -7,16 +7,6 @@ import (
 	"momo-summit/internal/attendance"
 )
 
-// ConfirmAbsent records an absence confirmation and transitions the session (or postpones to Saturday).
-func (s *Store) ConfirmAbsent(_ context.Context, _ time.Time, _ attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error) {
-	return attendance.CommandOutcome{}, ErrNotImplemented
-}
-
-// ConfirmCancel cancels an active session before its deadline/reminder without postponing.
-func (s *Store) ConfirmCancel(_ context.Context, _ time.Time, _ attendance.ConfirmCancelInput) (attendance.CommandOutcome, error) {
-	return attendance.CommandOutcome{}, ErrNotImplemented
-}
-
 // ConfirmCancelWeek disables this week's uncreated Friday auto-ask and enqueues the stop notice.
 func (s *Store) ConfirmCancelWeek(_ context.Context, _ time.Time, _ attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error) {
 	return attendance.CommandOutcome{}, ErrNotImplemented

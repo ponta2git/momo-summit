@@ -63,6 +63,7 @@ func (c *Client) toInteraction(ctx context.Context, raw disgodiscord.Interaction
 		in.Kind = InteractionKindComponent
 		in.CustomID = data.CustomID()
 		in.MessageID = v.Message.ID.String()
+		in.MessageEphemeral = v.Message.Flags.Has(disgodiscord.MessageFlagEphemeral)
 	default:
 		return Interaction{}, false
 	}
@@ -118,7 +119,7 @@ func (c *Client) ReplyEphemeral(ctx context.Context, in Interaction, msg Message
 	})
 }
 
-// EditReply replaces the deferred reply of a slash command with explicit AllowedMentions.
+// EditReply replaces a deferred slash reply or the source of a deferred component update.
 func (c *Client) EditReply(ctx context.Context, in Interaction, msg Message) error {
 	const op = "edit_reply"
 	if in.token == "" {
