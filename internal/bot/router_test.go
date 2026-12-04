@@ -112,6 +112,12 @@ type fakeReads struct {
 	err      error
 }
 
+func (f *fakeReads) LoadWeeklySchedule(_ context.Context, week attendance.WeekKey) (*attendance.WeeklySchedule, error) {
+	f.reads.Add(1)
+	f.weeks = append(f.weeks, week)
+	return f.snapshot.WeeklySchedule, f.err
+}
+
 func (f *fakeReads) LoadStatusSnapshot(_ context.Context, week attendance.WeekKey) (attendance.StatusSnapshot, error) {
 	f.reads.Add(1)
 	f.weeks = append(f.weeks, week)
@@ -425,13 +431,6 @@ func TestRouterCommandsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			in:    with(func(in *discord.Interaction) { in.HasCommandOptions = true }),
 			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnknownCommand))},
 		},
-
-		{
-			name:  "cancel_week not handled yet",
-			phase: phaseReady,
-			in:    command("cancel_week"),
-			want:  []dcCall{deferReply, edit(ui.RejectMessage(ui.RejectUnavailable))},
-		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -517,6 +516,7 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 }
 
 type fakeEngineStore struct {
+	weeklyFn        func(context.Context, time.Time, string) (attendance.WeeklyAskOutcome, error)
 	askFn           func(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
 	answerFn        func(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
 	confirmAbsentFn func(ctx context.Context, now time.Time, in attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error)
@@ -554,6 +554,17 @@ func (f *fakeEngineStore) ConfirmCancel(ctx context.Context, now time.Time, in a
 		return f.confirmCancelFn(ctx, now, in)
 	}
 	panic("unexpected cancel confirmation")
+}
+
+func (*fakeEngineStore) ConfirmCancelWeek(context.Context, time.Time, attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error) {
+	panic("unexpected weekly stop")
+}
+
+func (f *fakeEngineStore) EnsureWeeklyAsk(ctx context.Context, now time.Time, channelID string) (attendance.WeeklyAskOutcome, error) {
+	if f.weeklyFn != nil {
+		return f.weeklyFn(ctx, now, channelID)
+	}
+	return attendance.WeeklyAskOutcome{Kind: attendance.WeeklyAskSkippedAlreadyExists}, nil
 }
 
 func (f *fakeEngineStore) ProcessDue(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error) {

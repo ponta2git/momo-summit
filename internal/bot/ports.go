@@ -30,7 +30,6 @@ type Options struct {
 	OutboxBackoffMax       time.Duration
 	RendererMaxRetrySpan   time.Duration
 	MaxSleep               time.Duration
-	PurgeBatchLimit        int
 	ShutdownGrace          time.Duration
 	ShutdownCancelWait     time.Duration
 }
@@ -38,6 +37,7 @@ type Options struct {
 // ReadStore defines the read-only persistence operations used by router and renderer.
 type ReadStore interface {
 	LoadActiveSession(ctx context.Context) (*attendance.Session, error)
+	LoadWeeklySchedule(ctx context.Context, week attendance.WeekKey) (*attendance.WeeklySchedule, error)
 	LoadStatusSnapshot(ctx context.Context, week attendance.WeekKey) (attendance.StatusSnapshot, error)
 	LoadSessionView(ctx context.Context, id attendance.SessionID) (attendance.SessionView, bool, error)
 	// Stats reports connection pool statistics without querying the DB.
@@ -50,6 +50,8 @@ type EngineStore interface {
 	ConfirmCancel(ctx context.Context, now time.Time, in attendance.ConfirmCancelInput) (attendance.CommandOutcome, error)
 	Ask(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
 	Answer(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
+	ConfirmCancelWeek(ctx context.Context, now time.Time, in attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error)
+	EnsureWeeklyAsk(ctx context.Context, now time.Time, channelID string) (attendance.WeeklyAskOutcome, error)
 	ProcessDue(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error)
 	CancelExpiredNotification(ctx context.Context, now time.Time, id string) error
 	LoadWorkSchedule(ctx context.Context) (attendance.WorkSchedule, error)

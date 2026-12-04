@@ -18,7 +18,7 @@ func (e *engine) deliver(ctx context.Context, item *attendance.OutboxItem) error
 		return e.recordFailure(ctx, item, "invalid_payload", true, 0)
 	}
 	msg, ok := ui.RenderNotice(payload, e.opts.Roster)
-	if !ok || item.DedupeKey != payload.SessionKey() {
+	if !ok || item.DedupeKey != payload.DedupeKey() {
 		return e.recordFailure(ctx, item, "invalid_payload", true, 0)
 	}
 	if payload.Kind == attendance.NoticeKindReminder && payload.StartAt != nil {

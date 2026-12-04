@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,11 @@ import (
 func integrationStore(t *testing.T) (*postgres.Store, *sql.DB) {
 	t.Helper()
 	url := pgtest.NewDatabase(t)
+	return openAttendanceStore(t, url, testNow), pgtest.Open(t, url)
+}
+
+func openAttendanceStore(t *testing.T, url string, now time.Time) *postgres.Store {
+	t.Helper()
 	store, err := postgres.Open(url, postgres.Options{
 		MaxOpenConns: 4, ReadConcurrency: 2, StatementTimeout: 5 * time.Second,
 		LockTimeout: 2 * time.Second, IdleInTxTimeout: 5 * time.Second, PeekTimeout: 2 * time.Second, TxTimeout: 8 * time.Second,
@@ -30,10 +36,10 @@ func integrationStore(t *testing.T) (*postgres.Store, *sql.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if _, err := store.RecoverStartup(t.Context(), testRoster(), testNow); err != nil {
+	if _, err := store.RecoverStartup(t.Context(), testRoster(), now); err != nil {
 		t.Fatal(err)
 	}
-	return store, pgtest.Open(t, url)
+	return store
 }
 
 // observedDeliveryStore reports committed posts and can fail the first DB confirmation.
@@ -56,10 +62,16 @@ func (s *observedDeliveryStore) CompleteDelivery(ctx context.Context, now time.T
 	return out, err
 }
 
+type publicEdit struct {
+	discord.Message
+	messageID string
+}
+
 type attendanceDiscord struct {
 	fakeDiscord
-	gateway chan discord.EventHandler
-	edits   chan discord.Message
+	gateway   chan discord.EventHandler
+	edits     chan publicEdit
+	postCount int
 }
 
 func (f *attendanceDiscord) OpenGateway(ctx context.Context, handle discord.EventHandler, _ func(error)) error {
@@ -68,12 +80,15 @@ func (f *attendanceDiscord) OpenGateway(ctx context.Context, handle discord.Even
 	return nil
 }
 
+func (f *attendanceDiscord) SendChannelMessage(_ context.Context, msg discord.Message) (string, error) {
+	f.record("SendChannelMessage", msg)
+	f.postCount++
+	return strconv.Itoa(f.postCount), nil
+}
+
 func (f *attendanceDiscord) EditChannelMessage(ctx context.Context, id string, msg discord.Message) error {
-	if id != "1" {
-		return errors.New("edit addressed to wrong post")
-	}
 	select {
-	case f.edits <- msg:
+	case f.edits <- publicEdit{Message: msg, messageID: id}:
 		return f.fakeDiscord.EditChannelMessage(ctx, id, msg)
 	case <-ctx.Done():
 		return ctx.Err()
@@ -92,9 +107,12 @@ func awaitValue[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
-func startAttendanceBot(t *testing.T, writes EngineStore, store *postgres.Store, clock func() time.Time) (*Bot, *attendanceDiscord, discord.EventHandler) {
+func newAttendanceDiscord() *attendanceDiscord {
+	return &attendanceDiscord{gateway: make(chan discord.EventHandler, 1), edits: make(chan publicEdit, 16)}
+}
+
+func startAttendanceBot(t *testing.T, writes EngineStore, store *postgres.Store, dc *attendanceDiscord, clock func() time.Time) (*Bot, discord.EventHandler, context.CancelFunc) {
 	t.Helper()
-	dc := &attendanceDiscord{gateway: make(chan discord.EventHandler, 1), edits: make(chan discord.Message, 16)}
 	opts := Options{
 		GuildID: testGuildID, ChannelID: testChannelID, Roster: testRoster(),
 		Clock: clock, Logger: slog.New(slog.DiscardHandler),
@@ -105,7 +123,12 @@ func startAttendanceBot(t *testing.T, writes EngineStore, store *postgres.Store,
 	b := New(writes, store, dc, opts)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- b.Run(ctx, nil) }()
+	targets, err := store.LoadStartupRenderTargets(t.Context())
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	go func() { done <- b.Run(ctx, targets) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := awaitValue(t, done); err != nil {
@@ -120,7 +143,7 @@ func startAttendanceBot(t *testing.T, writes EngineStore, store *postgres.Store,
 		}
 		time.Sleep(time.Millisecond)
 	}
-	return b, dc, handle
+	return b, handle, cancel
 }
 
 func TestManualAskThroughGateway(t *testing.T) {
@@ -128,10 +151,12 @@ func TestManualAskThroughGateway(t *testing.T) {
 	store, db := integrationStore(t)
 	retries := &observedDeliveryStore{Store: store, failFirst: true, delivered: make(chan attendance.DeliveryConfirm, 3)}
 	// Advance from a fixed JST instant so real timers reach their scheduled retries.
+	manualStart := attendance.DateFromTime(testNow).AtTime(7, 0)
 	started := time.Now()
 	var clockAdvance atomic.Int64
-	b, dc, handle := startAttendanceBot(t, retries, store, func() time.Time {
-		return testNow.Add(time.Since(started) + time.Duration(clockAdvance.Load()))
+	dc := newAttendanceDiscord()
+	b, handle, _ := startAttendanceBot(t, retries, store, dc, func() time.Time {
+		return manualStart.Add(time.Since(started) + time.Duration(clockAdvance.Load()))
 	})
 	ctx, opts := t.Context(), b.opts
 	handle(ctx, command("ask"))
@@ -194,7 +219,7 @@ func TestManualAskThroughGateway(t *testing.T) {
 	}
 
 	advanceTo := func(at time.Time) {
-		clockAdvance.Store(int64(at.Sub(testNow)))
+		clockAdvance.Store(int64(at.Sub(manualStart)))
 		b.engine.Wake()
 	}
 	advanceTo(view.Session.DeadlineAt)
@@ -303,7 +328,8 @@ func TestConfirmationClosesPublicRecruitment(t *testing.T) {
 			ctx := t.Context()
 			store, _ := integrationStore(t)
 			writes := &observedDeliveryStore{Store: store, delivered: make(chan attendance.DeliveryConfirm, 2)}
-			b, dc, _ := startAttendanceBot(t, writes, store, func() time.Time { return testNow })
+			dc := newAttendanceDiscord()
+			b, _, _ := startAttendanceBot(t, writes, store, dc, func() time.Time { return attendance.DateFromTime(testNow).AtTime(7, 0) })
 			b.router.HandleInteraction(ctx, command("ask"))
 			ask := awaitValue(t, writes.delivered)
 			session, err := store.LoadActiveSession(ctx)

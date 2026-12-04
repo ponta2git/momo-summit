@@ -13,9 +13,6 @@ import (
 // SQLSTATE).
 var ErrPrecondition = errors.New("database precondition failed")
 
-// ErrNotImplemented marks an architecture skeleton method awaiting feature implementation.
-var ErrNotImplemented = errors.New("postgres method not yet implemented")
-
 // ErrorKind classifies sanitized PostgreSQL adapter errors.
 type ErrorKind string
 

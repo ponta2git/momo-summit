@@ -179,7 +179,6 @@ func run() int {
 		OutboxBackoffMax:       cfg.Tuning.OutboxBackoffMax,
 		RendererMaxRetrySpan:   cfg.Tuning.RendererMaxRetrySpan,
 		MaxSleep:               cfg.Tuning.MaxSleep,
-		PurgeBatchLimit:        cfg.Tuning.PurgeBatchLimit,
 		ShutdownGrace:          cfg.Tuning.ShutdownGrace,
 		ShutdownCancelWait:     cfg.Tuning.ShutdownCancelWait,
 	})

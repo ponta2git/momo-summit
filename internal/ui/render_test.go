@@ -548,13 +548,13 @@ func TestRenderInitialAsk(t *testing.T) {
 	}
 
 	for name, bad := range map[string]attendance.NoticePayload{
-		"missing date":          {Kind: attendance.NoticeKindAsk, SessionID: testSessionID},
-		"invalid date":          {Kind: attendance.NoticeKindAsk, SessionID: testSessionID, CandidateDate: "2026-02-30"},
-		"non-canonical uuid":    {Kind: attendance.NoticeKindAsk, SessionID: "11111111-2222-4333-8444-AAAAAAAAAAAA", CandidateDate: "2026-11-27"},
-		"non-canonical legacy":  {Kind: attendance.NoticeKindAsk, SessionID: testSessionID, LegacyID: "not-a-uuid", CandidateDate: "2026-11-27"},
-		"unsupported kind":      {Kind: attendance.NoticeKindPostponed, SessionID: testSessionID, CandidateDate: "2026-11-27"},
-		"unknown kind":          {Kind: attendance.NoticeKind("unknown"), SessionID: testSessionID, CandidateDate: "2026-11-27"},
-		"reminder missing time": {Kind: attendance.NoticeKindReminder, SessionID: testSessionID, CandidateDate: "2026-11-27"},
+		"missing date":             {Kind: attendance.NoticeKindAsk, SessionID: testSessionID},
+		"invalid date":             {Kind: attendance.NoticeKindAsk, SessionID: testSessionID, CandidateDate: "2026-02-30"},
+		"non-canonical uuid":       {Kind: attendance.NoticeKindAsk, SessionID: "11111111-2222-4333-8444-AAAAAAAAAAAA", CandidateDate: "2026-11-27"},
+		"non-canonical legacy":     {Kind: attendance.NoticeKindAsk, SessionID: testSessionID, LegacyID: "not-a-uuid", CandidateDate: "2026-11-27"},
+		"postponed missing reason": {Kind: attendance.NoticeKindPostponed, SessionID: testSessionID, CandidateDate: "2026-11-27"},
+		"unknown kind":             {Kind: attendance.NoticeKind("unknown"), SessionID: testSessionID, CandidateDate: "2026-11-27"},
+		"reminder missing time":    {Kind: attendance.NoticeKindReminder, SessionID: testSessionID, CandidateDate: "2026-11-27"},
 	} {
 		if _, ok := ui.RenderNotice(bad, roster); ok {
 			t.Errorf("%s: RenderNotice accepted invalid payload %+v", name, bad)
@@ -632,17 +632,21 @@ func TestRenderEventNotices(t *testing.T) {
 	absentChoice := baseParticipants()
 	absentChoice[0].Choice = attendance.ChoiceAbsent
 	for name, bad := range map[string]attendance.NoticePayload{
-		"nil start":             {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, Participants: baseParticipants()},
-		"zero start":            {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &zeroTime, Participants: baseParticipants()},
-		"wrong count":           {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &start, Participants: baseParticipants()[:3]},
-		"duplicate participant": {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &start, Participants: dupParticipants},
-		"leading zero id":       {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &start, Participants: leadingZero},
-		"absent in decided":     {SessionID: testSessionID, Kind: attendance.NoticeKindDecided, StartAt: &start, Participants: absentChoice},
-		"bad legacy id":         {SessionID: testSessionID, LegacyID: "bad", Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonDeadlineUnanswered},
-		"empty cancel reason":   {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonNone},
-		"missing cancel date":   {SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, ActorUserID: "42"},
-		"invalid cancel actor":  {SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, CandidateDate: "2026-04-24", ActorUserID: "@everyone"},
-		"manual cancel reason":  {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonManualCancelled},
+		"nil start":                {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, Participants: baseParticipants()},
+		"zero start":               {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &zeroTime, Participants: baseParticipants()},
+		"wrong count":              {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &start, Participants: baseParticipants()[:3]},
+		"duplicate participant":    {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &start, Participants: dupParticipants},
+		"leading zero id":          {SessionID: testSessionID, Kind: attendance.NoticeKindReminder, StartAt: &start, Participants: leadingZero},
+		"absent in decided":        {SessionID: testSessionID, Kind: attendance.NoticeKindDecided, StartAt: &start, Participants: absentChoice},
+		"bad legacy id":            {SessionID: testSessionID, LegacyID: "bad", Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonDeadlineUnanswered},
+		"invalid weekly actor":     {Kind: attendance.NoticeKindWeeklyAskDisabled, WeekKey: "2026-W48", ActorUserID: "@everyone"},
+		"invalid weekly key":       {Kind: attendance.NoticeKindWeeklyAskDisabled, WeekKey: "2026-W99", ActorUserID: "42"},
+		"weekly stop with session": {Kind: attendance.NoticeKindWeeklyAskDisabled, WeekKey: "2026-W48", ActorUserID: "42", SessionID: testSessionID},
+		"postponed Saturday":       {Kind: attendance.NoticeKindPostponed, SessionID: testSessionID, CancelReason: attendance.CancelReasonSaturdayCancelled},
+		"empty cancel reason":      {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonNone},
+		"missing cancel date":      {SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, ActorUserID: "42"},
+		"invalid cancel actor":     {SessionID: testSessionID, Kind: attendance.NoticeKindManualCancelled, CandidateDate: "2026-04-24", ActorUserID: "@everyone"},
+		"manual cancel reason":     {SessionID: testSessionID, Kind: attendance.NoticeKindCancelled, CancelReason: attendance.CancelReasonManualCancelled},
 	} {
 		if _, ok := ui.RenderNotice(bad, roster); ok {
 			t.Errorf("%s: RenderNotice accepted invalid payload %+v", name, bad)

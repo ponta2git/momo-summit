@@ -12,7 +12,6 @@ const (
 	ReminderOmitThreshold       = 10 * time.Minute
 	MaxPostponeCount            = 1
 	MaxDeliveryAttempts         = 10
-	NotificationPurgeAfter      = 30 * 24 * time.Hour
 	StartupFailedRecoveryWindow = 24 * time.Hour
 )
 
@@ -157,6 +156,18 @@ type WeeklySchedule struct {
 	DisabledBy    MemberID
 }
 
+// CheckCancelWeek is shared by the private preview and the locked confirmation.
+func (s *WeeklySchedule) CheckCancelWeek() OutcomeKind {
+	switch {
+	case s != nil && s.AutoSessionID != "":
+		return OutcomeRejectedConflict
+	case s != nil && s.DisabledAt != nil:
+		return OutcomeRejectedAlreadySet
+	default:
+		return OutcomeAccepted
+	}
+}
+
 // SessionView bundles a session and its responses for pure UI rendering.
 type SessionView struct {
 	Session   Session
@@ -204,7 +215,7 @@ const (
 	WeeklyAskSkippedOutsideWindow WeeklyAskKind = "skipped_outside_window"
 	WeeklyAskSkippedDisabled      WeeklyAskKind = "skipped_disabled"
 	WeeklyAskSkippedAlreadyExists WeeklyAskKind = "skipped_already_exists"
-	WeeklyAskSkippedActiveSession WeeklyAskKind = "skipped_active_session"
+	WeeklyAskSkippedOccupied      WeeklyAskKind = "skipped_occupied"
 )
 
 // WeeklyAskOutcome reports the deterministic outcome of EnsureWeeklyAsk.

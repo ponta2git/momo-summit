@@ -49,17 +49,16 @@ UPDATE public.sessions
 		if err != nil || n == 0 {
 			return err
 		}
-		if prev == attendance.StatusAsking {
-			if err := cancelClosedAsk(ctx, tx, now, tr.Session.LegacyID); err != nil {
-				return err
-			}
-		}
 		if len(tr.HeldParticipants) > 0 {
 			if err := saveHeldEvent(ctx, tx, now, tr.Session, tr.HeldParticipants); err != nil {
 				return err
 			}
 		}
-		if tr.Notice != nil {
+		if prev == attendance.StatusAsking {
+			if err := finishAsking(ctx, tx, now, tr.Session, *tr.Notice); err != nil {
+				return err
+			}
+		} else if tr.Notice != nil {
 			if err := enqueueNotice(ctx, tx, now, *tr.Notice); err != nil {
 				return err
 			}
@@ -69,6 +68,38 @@ UPDATE public.sessions
 		return nil
 	})
 	return out, err
+}
+
+// finishAsking is shared by confirmed absences and deadline settlement. The
+// parent has released its active slot in this transaction. Reserve the child
+// before locking outbox rows, then enqueue the parent's notice first for FIFO.
+func finishAsking(ctx context.Context, tx *sql.Tx, now time.Time, parent attendance.Session, notice attendance.NoticePayload) error {
+	var childID attendance.SessionID
+	var date attendance.Date
+	if parent.Status == attendance.StatusPostponed {
+		date = parent.CandidateDate.AddDays(1)
+		var err error
+		childID, err = insertAskingSession(ctx, tx, now, attendance.Session{
+			WeekKey: parent.WeekKey, CandidateDate: date, Source: attendance.SourcePostponed,
+			ParentSessionID: parent.ID, PostponeCount: 1, ChannelID: parent.ChannelID,
+		})
+		if err != nil {
+			return err
+		}
+		if childID == "" {
+			return &Error{Op: "postponed_session_conflict", Kind: ErrorKindInternal}
+		}
+	}
+	if err := cancelClosedAsk(ctx, tx, now, parent.LegacyID); err != nil {
+		return err
+	}
+	if err := enqueueNotice(ctx, tx, now, notice); err != nil {
+		return err
+	}
+	if childID != "" {
+		return enqueueAsk(ctx, tx, now, childID, date)
+	}
+	return nil
 }
 
 func saveHeldEvent(ctx context.Context, tx *sql.Tx, now time.Time, session attendance.Session, participants []attendance.MemberID) error {

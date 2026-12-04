@@ -278,6 +278,34 @@ func TestEngineDeliverFailureClassification(t *testing.T) {
 	}
 }
 
+func TestEngineTimerOpensFridayRecruitment(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		open := time.Date(2026, time.November, 27, 8, 0, 0, 0, attendance.JST)
+		var checks []time.Time
+		store := &fakeEngineStore{
+			weeklyFn: func(_ context.Context, now time.Time, _ string) (attendance.WeeklyAskOutcome, error) {
+				checks = append(checks, now)
+				return attendance.WeeklyAskOutcome{Kind: attendance.WeeklyAskSkippedDisabled}, nil
+			},
+		}
+		e := newEngine(store, &fakeDiscord{}, nil, Options{
+			Logger: slog.New(slog.DiscardHandler), Clock: func() time.Time { return open.Add(time.Since(start) - time.Second) },
+			MaxSleep: time.Hour, LoopBackoffInitial: time.Second,
+		})
+		go e.Run(t.Context(), nil)
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		close(e.stopCh)
+		<-e.Done()
+		if len(checks) != 1 || !checks[0].Equal(open) {
+			t.Fatalf("Friday timer checks = %v, want one at %v", checks, open)
+		}
+	})
+}
+
 func TestEngineSettlesDueBeforeReadyAndMarksDirtyOnCommitError(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -350,7 +378,7 @@ func TestEngineDeliverReminderExpiryAndNonInitialConfirm(t *testing.T) {
 	}
 	item := attendance.OutboxItem{
 		ID:          "rem-1",
-		DedupeKey:   payload.SessionKey(),
+		DedupeKey:   payload.DedupeKey(),
 		PayloadJSON: body,
 		MaxAttempts: 10,
 	}

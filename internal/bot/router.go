@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"momo-summit/internal/attendance"
 	"momo-summit/internal/discord"
 	"momo-summit/internal/ui"
@@ -125,15 +127,11 @@ func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *dis
 		case ui.CommandCancel:
 			return new(r.previewCancel(ctx, in))
 		case ui.CommandAsk:
-			kind, errMsg := r.runCommand(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+			return r.commandMessage(ctx, in, ui.CommandOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
 				return r.engine.store.Ask(txCtx, now, r.opts.ChannelID)
 			})
-			if errMsg != nil {
-				return errMsg
-			}
-			return new(ui.CommandOutcomeMessage(kind))
 		case ui.CommandCancelWeek:
-			return new(r.rejection(ctx, in, ui.RejectUnavailable))
+			return new(r.previewCancelWeek(ctx, in))
 		default:
 			return new(r.rejection(ctx, in, ui.RejectUnknownCommand))
 		}
@@ -143,6 +141,14 @@ func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *dis
 
 func (r *router) handleButton(ctx context.Context, in discord.Interaction, action ui.CustomID) *discord.Message {
 	id, actor := action.SessionLegacyID, attendance.MemberID(in.UserID)
+	if action.Kind != ui.CustomActionAsk {
+		if !in.MessageEphemeral {
+			return new(r.rejection(ctx, in, ui.RejectInvalidButton))
+		}
+		if action.Decision == ui.ConfirmDecisionAbort {
+			return new(ui.ConfirmationAborted())
+		}
+	}
 	switch action.Kind {
 	case ui.CustomActionAsk:
 		if action.Choice == attendance.ChoiceAbsent {
@@ -159,31 +165,18 @@ func (r *router) handleButton(ctx context.Context, in discord.Interaction, actio
 			return nil // The committed answer is visible through the public redraw.
 		}
 		return new(ui.CommandOutcomeMessage(kind))
-	case ui.CustomActionAskAbsent, ui.CustomActionCancel:
-		if !in.MessageEphemeral {
-			return new(r.rejection(ctx, in, ui.RejectInvalidButton))
-		}
-		if action.Decision == ui.ConfirmDecisionAbort {
-			return new(ui.ConfirmationAborted())
-		}
-		if action.Kind == ui.CustomActionAskAbsent {
-			kind, errMsg := r.runCommand(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-				return r.engine.store.ConfirmAbsent(txCtx, now, attendance.ConfirmAbsentInput{SessionLegacyID: id, Actor: actor})
-			})
-			if errMsg != nil {
-				return errMsg
-			}
-			return new(ui.AbsentOutcomeMessage(kind))
-		}
-		kind, errMsg := r.runCommand(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+	case ui.CustomActionAskAbsent:
+		return r.commandMessage(ctx, in, ui.AbsentOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+			return r.engine.store.ConfirmAbsent(txCtx, now, attendance.ConfirmAbsentInput{SessionLegacyID: id, Actor: actor})
+		})
+	case ui.CustomActionCancel:
+		return r.commandMessage(ctx, in, ui.CancelOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
 			return r.engine.store.ConfirmCancel(txCtx, now, attendance.ConfirmCancelInput{SessionLegacyID: id, Actor: actor})
 		})
-		if errMsg != nil {
-			return errMsg
-		}
-		return new(ui.CancelOutcomeMessage(kind))
 	case ui.CustomActionCancelWeek:
-		return new(r.rejection(ctx, in, ui.RejectUnavailable))
+		return r.commandMessage(ctx, in, ui.CancelWeekOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
+			return r.engine.store.ConfirmCancelWeek(txCtx, now, attendance.ConfirmCancelWeekInput{WeekKey: action.WeekKey, Actor: actor})
+		})
 	default:
 		return new(r.rejection(ctx, in, ui.RejectInvalidButton))
 	}
@@ -225,6 +218,33 @@ func (r *router) previewCancel(ctx context.Context, in discord.Interaction) disc
 		return ui.CancelOutcomeMessage(k)
 	}
 	return ui.CancelConfirmDialog(*session)
+}
+
+func (r *router) previewCancelWeek(ctx context.Context, in discord.Interaction) discord.Message {
+	week := attendance.WeekKeyFromTime(r.engine.snapshotNow())
+	schedule, err := r.reads.LoadWeeklySchedule(ctx, week)
+	if err != nil {
+		r.log.WarnContext(ctx, "weekly confirmation preview failed", slog.Any("interaction", in), slog.Any("error", err))
+		return ui.ReadFailedMessage()
+	}
+	if kind := schedule.CheckCancelWeek(); kind != attendance.OutcomeAccepted {
+		return ui.CancelWeekOutcomeMessage(kind)
+	}
+	nonce, err := uuid.NewRandom()
+	if err != nil {
+		return ui.TryAgainLaterMessage()
+	}
+	return ui.CancelWeekConfirmDialog(week, nonce.String())
+}
+
+func (r *router) commandMessage(ctx context.Context, in discord.Interaction, render func(attendance.OutcomeKind) discord.Message,
+	exec func(context.Context, time.Time) (attendance.CommandOutcome, error),
+) *discord.Message {
+	kind, errMsg := r.runCommand(ctx, in, exec)
+	if errMsg != nil {
+		return errMsg
+	}
+	return new(render(kind))
 }
 
 func (r *router) runCommand(ctx context.Context, in discord.Interaction, exec func(context.Context, time.Time) (attendance.CommandOutcome, error)) (attendance.OutcomeKind, *discord.Message) {

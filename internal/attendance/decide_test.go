@@ -283,7 +283,7 @@ func TestSessionCloseAbsentAndCancel(t *testing.T) {
 				Source: source, Status: attendance.StatusAsking,
 			}
 
-			closed, notice := s.CloseAbsent()
+			closed, notice := s.CloseAbsent(date.AtTime(15, 0))
 			wantAbsentReason := attendance.CancelReasonAbsent
 			if source == attendance.SourcePostponed {
 				wantAbsentReason = attendance.CancelReasonSaturdayCancelled
@@ -342,6 +342,8 @@ func TestSettleDueBoundaries(t *testing.T) {
 		{"deadline just before", asking, deadline.Add(-time.Microsecond), false, attendance.SourceManual, false, "", "", "", false},
 		{"deadline exact", asking, deadline, false, attendance.SourceManual, true, decided, decisionPost, "", false},
 		{"manual unanswered", asking, deadline, true, attendance.SourceManual, true, completed, cancelPost, attendance.CancelReasonDeadlineUnanswered, false},
+		{"Friday recovered just before Saturday cutoff", asking, date.AddDays(1).AtTime(21, 30).Add(-time.Microsecond), true, attendance.SourceWeeklyAuto, true, attendance.StatusPostponed, attendance.NoticeKindPostponed, attendance.CancelReasonDeadlineUnanswered, false},
+		{"Friday recovered at Saturday cutoff", asking, date.AddDays(1).AtTime(21, 30), true, attendance.SourceWeeklyAuto, true, completed, cancelPost, attendance.CancelReasonDeadlineUnanswered, false},
 		{"postponed unanswered", asking, deadline, true, attendance.SourcePostponed, true, completed, cancelPost, attendance.CancelReasonSaturdayCancelled, false},
 		{"ten minutes to reminder", asking, date.AtTime(21, 35), false, attendance.SourceManual, true, decided, decisionPost, "", false},
 		{"less than ten minutes", asking, date.AtTime(21, 35).Add(time.Microsecond), false, attendance.SourceManual, true, completed, decisionPost, "", true},
@@ -488,6 +490,9 @@ func TestSettleDueExhaustive(t *testing.T) {
 									wantStatus = attendance.StatusCompleted
 									wantNotice = attendance.NoticeKindCancelled
 									wantReason = attendance.CancelReasonDeadlineUnanswered
+									if source == attendance.SourceWeeklyAuto {
+										wantStatus, wantNotice = attendance.StatusPostponed, attendance.NoticeKindPostponed
+									}
 									if source == attendance.SourcePostponed {
 										wantReason = attendance.CancelReasonSaturdayCancelled
 									}
@@ -531,7 +536,7 @@ func TestSettleDueExhaustive(t *testing.T) {
 								wantStatus, wantReason, wantNotice, wantHeld)
 						}
 						if tr.Notice != nil {
-							if tr.Notice.LegacyID != legacyID || tr.Notice.SessionKey() != legacyID+":"+string(wantNotice) {
+							if tr.Notice.LegacyID != legacyID || tr.Notice.DedupeKey() != legacyID+":"+string(wantNotice) {
 								t.Fatalf("notice legacy key mismatch: %+v", tr.Notice)
 							}
 							if wantNotice == attendance.NoticeKindDecided && (tr.Notice.StartAt == nil || !tr.Notice.StartAt.Equal(startAt) || tr.Notice.StartAt.Location() != attendance.JST) {

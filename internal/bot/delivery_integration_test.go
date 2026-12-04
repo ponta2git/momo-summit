@@ -136,7 +136,7 @@ func TestReminderExpiresBetweenPeekAndSend(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `
 INSERT INTO public.discord_notifications (id, family, kind, dedupe_key, payload, payload_hash, attempt_count, next_attempt_at, created_at)
 VALUES ('reminder', 'attendance', 'send_message', $1, $2::jsonb, $3, 1, $4::timestamptz, $4::timestamptz)`,
-		p.SessionKey(), body, hash, start.Add(-time.Second))
+		p.DedupeKey(), body, hash, start.Add(-time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
