@@ -2,47 +2,88 @@ package discord
 
 import (
 	"encoding/json"
-	"strings"
+	"slices"
 	"testing"
 )
 
-func TestAllowedMentionsJSONSerializationAndRosterGuard(t *testing.T) {
+// TestAllowedMentionsJSON pins the wire form Discord receives: parsing of
+// message text is always off, and only listed users may be pinged.
+func TestAllowedMentionsJSON(t *testing.T) {
 	t.Parallel()
+	allowlist := map[string]struct{}{testMemberID: {}, testOtherMemberID: {}}
+	tests := []struct {
+		name     string
+		mentions Mentions
+		want     string
+	}{
+		{"nobody", MentionNone(), `{"parse":[],"roles":[],"users":[],"replied_user":false}`},
+		{"one member", MentionUsers(testMemberID), `{"parse":[],"roles":[],"users":["` + testMemberID + `"],"replied_user":false}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			am, err := buildAllowedMentions(tc.mentions, allowlist)
+			if err != nil {
+				t.Fatalf("buildAllowedMentions: %v", err)
+			}
+			got, err := json.Marshal(am)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("allowed_mentions = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
 
-	allowlist := map[string]struct{}{
-		"323456789012345678": {},
-		"423456789012345678": {},
-	}
+// TestBuildAllowedMentionsAllowsOnlyRoster proves, over every sequence of
+// up to four targets drawn from two roster members and one outsider, that a
+// single outsider refuses the whole message and that otherwise each roster
+// member is allowed once, in first-mention order, with no roles and no
+// parsing of the message text.
+func TestBuildAllowedMentionsAllowsOnlyRoster(t *testing.T) {
+	t.Parallel()
+	const outsider = "999999999999999999"
+	allowlist := map[string]struct{}{testMemberID: {}, testOtherMemberID: {}}
+	pool := []string{testMemberID, testOtherMemberID, outsider}
 
-	amNone, err := buildAllowedMentions(MentionNone(), allowlist)
-	if err != nil {
-		t.Fatalf("buildAllowedMentions(None): %v", err)
+	var sequences [][]string
+	var extend func(seq []string)
+	extend = func(seq []string) {
+		sequences = append(sequences, seq)
+		if len(seq) == 4 {
+			return
+		}
+		for _, id := range pool {
+			extend(append(slices.Clip(seq), id))
+		}
 	}
-	b, err := json.Marshal(amNone)
-	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
-	}
-	got := string(b)
-	if !strings.Contains(got, `"parse":[]`) {
-		t.Errorf("expected explicit empty parse array in JSON, got %s", got)
-	}
-	if !strings.Contains(got, `"roles":[]`) || !strings.Contains(got, `"users":[]`) {
-		t.Errorf("expected explicit empty roles/users arrays in JSON, got %s", got)
-	}
+	extend(nil)
 
-	amUser, err := buildAllowedMentions(MentionUsers("323456789012345678"), allowlist)
-	if err != nil {
-		t.Fatalf("buildAllowedMentions(User): %v", err)
+	for _, targets := range sequences {
+		am, err := buildAllowedMentions(MentionUsers(targets...), allowlist)
+		if slices.Contains(targets, outsider) {
+			if err == nil {
+				t.Fatalf("targets %q: outsider accepted as %+v", targets, am)
+			}
+			continue
+		}
+		var want []string
+		for _, id := range targets {
+			if !slices.Contains(want, id) {
+				want = append(want, id)
+			}
+		}
+		var got []string
+		for _, id := range am.Users {
+			got = append(got, id.String())
+		}
+		if err != nil || !slices.Equal(got, want) || am.Parse == nil || len(am.Parse) != 0 || am.Roles == nil || len(am.Roles) != 0 || am.Users == nil || am.RepliedUser {
+			t.Fatalf("targets %q: got (%+v, %v), want users %q with empty parse and roles", targets, am, err, want)
+		}
 	}
-	b, err = json.Marshal(amUser)
-	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
-	}
-	if !strings.Contains(string(b), `"parse":[]`) || !strings.Contains(string(b), `"323456789012345678"`) {
-		t.Errorf("unexpected allowed_mentions JSON: %s", string(b))
-	}
-
-	if _, err := buildAllowedMentions(MentionUsers("999999999999999999"), allowlist); err == nil {
-		t.Error("expected error for user outside roster allowlist")
+	if len(sequences) != 1+3+9+27+81 {
+		t.Fatalf("enumerated %d sequences, want 121", len(sequences))
 	}
 }
