@@ -75,7 +75,11 @@ func TestStartSlot(t *testing.T) {
 	}
 }
 
-func TestStartSlotExhaustive(t *testing.T) {
+// TestStartSlotIsEarliestCommonSlot proves, over all 6⁴ answer states of the
+// four members, that StartSlot picks the earliest slot every member can make
+// (model match), whatever the order of the responses and whatever rows from
+// outside the roster surround them (order independence and isolation).
+func TestStartSlotIsEarliestCommonSlot(t *testing.T) {
 	t.Parallel()
 
 	roster := fourMembers()
@@ -91,6 +95,11 @@ func TestStartSlotExhaustive(t *testing.T) {
 		{choice: attendance.ChoiceT2300, minSlot: 2},
 		{choice: attendance.ChoiceT2330, minSlot: 3},
 	}
+	// Outsiders answer absent and at the latest slot, so counting either
+	// would change the result.
+	before := attendance.Response{MemberID: "8", Choice: attendance.ChoiceAbsent}
+	after := attendance.Response{MemberID: "9", Choice: attendance.ChoiceT2330}
+
 	const n = len(states)
 	for combination := range n * n * n * n {
 		var choices [4]attendance.Choice
@@ -116,19 +125,15 @@ func TestStartSlotExhaustive(t *testing.T) {
 				break
 			}
 		}
+
 		if got, ok := attendance.StartSlot(roster, responses); got != want || ok != (want != "") {
 			t.Fatalf("choices %q: got (%q, %t), want (%q, %t)", choices, got, ok, want, want != "")
 		}
-
-		// Reordering and surrounding outsider rows (absent or latest slot) must not affect the result.
-		withOutsiders := make([]attendance.Response, 0, len(responses)+2)
-		withOutsiders = append(withOutsiders, attendance.Response{MemberID: "8", Choice: attendance.ChoiceAbsent})
-		for _, response := range slices.Backward(responses) {
-			withOutsiders = append(withOutsiders, response)
-		}
-		withOutsiders = append(withOutsiders, attendance.Response{MemberID: "9", Choice: attendance.ChoiceT2330})
-		if got, ok := attendance.StartSlot(roster, withOutsiders); got != want || ok != (want != "") {
-			t.Fatalf("choices %q, reversed with outsiders: got (%q, %t), want (%q, %t)", choices, got, ok, want, want != "")
+		for order := range permutations(responses) {
+			input := slices.Concat([]attendance.Response{before}, order, []attendance.Response{after})
+			if got, ok := attendance.StartSlot(roster, input); got != want || ok != (want != "") {
+				t.Fatalf("choices %q as %v: got (%q, %t), want (%q, %t)", choices, input, got, ok, want, want != "")
+			}
 		}
 	}
 }
