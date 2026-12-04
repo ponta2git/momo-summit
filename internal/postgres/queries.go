@@ -54,6 +54,10 @@ const selectInteractionSessionSQL = `
 SELECT id::text, legacy_id, source, week_key, candidate_date_iso::text, status, channel_id, deadline_at, reminder_at, COALESCE(ask_message_id, '')
   FROM public.sessions`
 
+// readInteractionSession scans the columns selectInteractionSessionSQL lists,
+// which are what answer and confirmation checks, their dialogs and the close
+// transitions read. ParentSessionID, PostponeCount, CancelReason,
+// DecidedStartAt and ReminderSentAt stay zero.
 func readInteractionSession(row *sql.Row) (attendance.Session, error) {
 	var session attendance.Session
 	var week, date string
