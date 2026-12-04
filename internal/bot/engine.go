@@ -293,7 +293,7 @@ func (e *engine) drainQueuedCommands() {
 }
 
 func (e *engine) snapshotNow() time.Time {
-	return e.opts.Clock().In(attendance.JST).Truncate(time.Microsecond)
+	return attendance.Snapshot(e.opts.Clock())
 }
 
 func sendNonBlocking(ch chan<- commandReply, reply commandReply) {

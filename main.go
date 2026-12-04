@@ -84,7 +84,7 @@ func run() int {
 
 	var recovery attendance.StartupRecovery
 	if code, ok := runStartupStep(signalCtx, logger, "recover_startup", cfg.Tuning, func(ctx context.Context) error {
-		rec, recErr := store.RecoverStartup(ctx, roster, time.Now().In(attendance.JST).Truncate(time.Microsecond))
+		rec, recErr := store.RecoverStartup(ctx, roster, attendance.Snapshot(time.Now()))
 		recovery = rec
 		return recErr
 	}, postgres.ErrPrecondition, exitDatabase); !ok {
