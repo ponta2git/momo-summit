@@ -189,7 +189,6 @@ func TestRenderAskMessageKeepsDisplayNamesInert(t *testing.T) {
 func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 	t.Parallel()
 	const seed1, seed2 = 23, 71
-	//nolint:gosec // reproducible synthetic display names, not security-sensitive randomness
 	rng := rand.New(rand.NewPCG(seed1, seed2))
 	tokens := []string{"@everyone", "@here", "<@999999999999999999>", "<@!999999999999999999>", "<@&999999999999999999>", ""}
 	runes := []rune("あ🙂<@!&>#*01AZ")

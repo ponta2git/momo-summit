@@ -73,6 +73,12 @@ linters:
         linters:
           - forbidigo
         text: 時刻は境界から注入して単一スナップショットを保つ
+      # 決定的シード PBT は固定シードの math/rand/v2 PCG で入力を作る（docs/testing.md）。
+      # 再現性のための擬似乱数であり、秘密の生成には使わない。
+      - path: _test\.go$
+        linters:
+          - gosec
+        text: G404
 
   settings:
     depguard:
