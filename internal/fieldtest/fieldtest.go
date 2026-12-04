@@ -109,8 +109,8 @@ func sameValue(a, b reflect.Value) bool {
 }
 
 func exportedOnly(t reflect.Type) bool {
-	for i := range t.NumField() {
-		if !t.Field(i).IsExported() {
+	for field := range t.Fields() {
+		if !field.IsExported() {
 			return false
 		}
 	}

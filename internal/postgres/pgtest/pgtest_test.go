@@ -1,6 +1,7 @@
 package pgtest
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,12 +18,8 @@ func TestReadMigrations(t *testing.T) {
 	scripts := map[string]string{"drizzle/0001_init.sql": "SELECT 1;", "drizzle/0002_members.sql": "SELECT 2;"}
 	with := func(files map[string]string) map[string]string {
 		all := map[string]string{"outside.sql": "SELECT 9;"}
-		for name, body := range scripts {
-			all[name] = body
-		}
-		for name, body := range files {
-			all[name] = body
-		}
+		maps.Copy(all, scripts)
+		maps.Copy(all, files)
 		return all
 	}
 
