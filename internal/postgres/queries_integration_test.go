@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"database/sql"
 	"slices"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"momo-summit/internal/attendance"
+	"momo-summit/internal/fieldtest"
 )
 
 const testAskMessageID = "723456789012345678"
@@ -33,10 +35,7 @@ func insertSessionFixture(t *testing.T, db *sql.DB, f sessionFixture) string {
 	if err != nil {
 		t.Fatalf("parse fixture date %q: %v", f.date, err)
 	}
-	source := f.source
-	if source == "" {
-		source = attendance.SourceManual
-	}
+	source := cmp.Or(f.source, attendance.SourceManual)
 	postponeCount := 0
 	if source == attendance.SourcePostponed {
 		postponeCount = 1
@@ -53,6 +52,27 @@ VALUES ($1::uuid, $1::text, $2::text, $3::date, $4::text, $5::uuid, $6::integer,
 		nullText(string(f.cancelReason)), testChannelID, nullText(f.askMessageID), attendance.DeadlineOf(date),
 		f.decidedStartAt, f.reminderAt, f.createdAt)
 	return id
+}
+
+// loaded returns the session the store must load for the row f inserted
+// under id: what f sets, with the week, deadline and postponement count the
+// fixture derives, and every other field zero.
+func (f sessionFixture) loaded(t *testing.T, id string) attendance.Session {
+	t.Helper()
+	date, err := attendance.ParseDate(f.date)
+	if err != nil {
+		t.Fatalf("parse fixture date %q: %v", f.date, err)
+	}
+	s := attendance.Session{
+		ID: attendance.SessionID(id), LegacyID: id, WeekKey: attendance.WeekKeyFromTime(date.AtTime(attendance.AskHour, 0)),
+		CandidateDate: date, Source: cmp.Or(f.source, attendance.SourceManual), ParentSessionID: attendance.SessionID(f.parentID),
+		Status: f.status, CancelReason: f.cancelReason, ChannelID: testChannelID, AskMessageID: f.askMessageID,
+		DeadlineAt: attendance.DeadlineOf(date), DecidedStartAt: f.decidedStartAt, ReminderAt: f.reminderAt,
+	}
+	if s.Source == attendance.SourcePostponed {
+		s.PostponeCount = 1
+	}
+	return s
 }
 
 // insertRosterMembers stores the roster and returns member UUIDs by user ID.
@@ -107,37 +127,35 @@ func TestLoadStatusSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadStatusSnapshot: %v", err)
 		}
-		if snap.Week != week || snap.WeeklySchedule != nil || snap.ActiveSession != nil {
-			t.Fatalf("snapshot = %+v, want week %s only", snap, week)
-		}
+		fieldtest.Assert(t, "snapshot", snap, attendance.StatusSnapshot{Week: week})
 	})
 
-	t.Run("stopped weekly ask", func(t *testing.T) {
-		t.Parallel()
-		for _, actor := range []string{string(roster.Members[1].UserID), ""} {
+	for name, actor := range map[string]attendance.MemberID{"stopped by a member": roster.Members[1].UserID, "stopped without an actor": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			store, db := newIntegrationStore(t)
-			insertWeeklySchedule(t, db, week.String(), "", &stoppedAt, actor)
+			insertWeeklySchedule(t, db, week.String(), "", &stoppedAt, string(actor))
 
 			snap, err := store.LoadStatusSnapshot(t.Context(), week)
 			if err != nil {
 				t.Fatalf("LoadStatusSnapshot: %v", err)
 			}
-			ws := snap.WeeklySchedule
-			if ws == nil || ws.WeekKey != week || ws.AutoSessionID != "" || ws.DisabledAt == nil ||
-				!ws.DisabledAt.Equal(stoppedAt) || ws.DisabledBy != attendance.MemberID(actor) {
-				t.Errorf("actor %q: weekly schedule = %+v", actor, ws)
-			}
-		}
-	})
+			fieldtest.Assert(t, "snapshot", snap, attendance.StatusSnapshot{
+				Week:           week,
+				WeeklySchedule: &attendance.WeeklySchedule{WeekKey: week, DisabledAt: &stoppedAt, DisabledBy: actor},
+			})
+		})
+	}
 
 	t.Run("created weekly ask in progress", func(t *testing.T) {
 		t.Parallel()
 		store, db := newIntegrationStore(t)
 		members := insertRosterMembers(t, db, roster)
-		id := insertSessionFixture(t, db, sessionFixture{
+		fixture := sessionFixture{
 			source: attendance.SourceWeeklyAuto, status: attendance.StatusAsking, date: "2026-11-27",
 			askMessageID: testAskMessageID, createdAt: nov2026(27, 8, 0),
-		})
+		}
+		id := insertSessionFixture(t, db, fixture)
 		insertWeeklySchedule(t, db, week.String(), id, nil, "")
 		answeredB := nov2026(27, 9, 15).Add(654321 * time.Microsecond)
 		answeredA := nov2026(27, 9, 30)
@@ -148,21 +166,18 @@ func TestLoadStatusSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadStatusSnapshot: %v", err)
 		}
-		if ws := snap.WeeklySchedule; ws == nil || ws.AutoSessionID != attendance.SessionID(id) || ws.DisabledAt != nil || ws.DisabledBy != "" {
-			t.Errorf("weekly schedule = %+v, want created %s", ws, id)
-		}
-		active := snap.ActiveSession
-		if active == nil || active.Session.ID != attendance.SessionID(id) || active.Session.Status != attendance.StatusAsking ||
-			active.Session.Source != attendance.SourceWeeklyAuto {
-			t.Fatalf("active session = %+v", active)
-		}
-		want := []attendance.Response{
-			{MemberID: roster.Members[0].UserID, Choice: attendance.ChoiceT2230, AnsweredAt: answeredA},
-			{MemberID: roster.Members[1].UserID, Choice: attendance.ChoiceAbsent, AnsweredAt: answeredB},
-		}
-		if !slices.EqualFunc(active.Responses, want, sameResponse) {
-			t.Errorf("responses = %+v, want %+v", active.Responses, want)
-		}
+		// Responses come ordered by user ID, not by when they were given.
+		fieldtest.Assert(t, "snapshot", snap, attendance.StatusSnapshot{
+			Week:           week,
+			WeeklySchedule: &attendance.WeeklySchedule{WeekKey: week, AutoSessionID: attendance.SessionID(id)},
+			ActiveSession: &attendance.SessionView{
+				Session: fixture.loaded(t, id),
+				Responses: []attendance.Response{
+					{MemberID: roster.Members[0].UserID, Choice: attendance.ChoiceT2230, AnsweredAt: answeredA},
+					{MemberID: roster.Members[1].UserID, Choice: attendance.ChoiceAbsent, AnsweredAt: answeredB},
+				},
+			},
+		})
 	})
 
 	t.Run("decided manual session", func(t *testing.T) {
@@ -171,21 +186,20 @@ func TestLoadStatusSnapshot(t *testing.T) {
 		start := nov2026(26, 23, 0)
 		reminder := start.Add(-attendance.ReminderLead)
 		insertSessionFixture(t, db, sessionFixture{status: attendance.StatusCompleted, date: "2026-11-25", createdAt: now.AddDate(0, 0, -2)})
-		id := insertSessionFixture(t, db, sessionFixture{
+		fixture := sessionFixture{
 			status: attendance.StatusDecided, date: "2026-11-26", askMessageID: testAskMessageID,
 			decidedStartAt: &start, reminderAt: &reminder, createdAt: now.AddDate(0, 0, -1),
-		})
+		}
+		id := insertSessionFixture(t, db, fixture)
 
 		snap, err := store.LoadStatusSnapshot(t.Context(), week)
 		if err != nil {
 			t.Fatalf("LoadStatusSnapshot: %v", err)
 		}
-		s := snap.ActiveSession
-		if s == nil || s.Session.ID != attendance.SessionID(id) || s.Session.Status != attendance.StatusDecided ||
-			s.Session.DecidedStartAt == nil || !s.Session.DecidedStartAt.Equal(start) ||
-			s.Session.ReminderAt == nil || !s.Session.ReminderAt.Equal(reminder) || len(s.Responses) != 0 {
-			t.Errorf("active session = %+v", s)
-		}
+		fieldtest.Assert(t, "snapshot", snap, attendance.StatusSnapshot{
+			Week:          week,
+			ActiveSession: &attendance.SessionView{Session: fixture.loaded(t, id)},
+		})
 	})
 }
 
@@ -196,14 +210,16 @@ func TestLoadSessionView(t *testing.T) {
 	members := insertRosterMembers(t, db, roster)
 	friday := nov2026(27, 8, 0)
 
-	parentID := insertSessionFixture(t, db, sessionFixture{
+	parent := sessionFixture{
 		source: attendance.SourceWeeklyAuto, status: attendance.StatusPostponed, date: "2026-11-27",
 		cancelReason: attendance.CancelReasonAbsent, askMessageID: "623456789012345678", createdAt: friday,
-	})
-	childID := insertSessionFixture(t, db, sessionFixture{
+	}
+	parentID := insertSessionFixture(t, db, parent)
+	child := sessionFixture{
 		source: attendance.SourcePostponed, parentID: parentID, status: attendance.StatusAsking, date: "2026-11-28",
 		askMessageID: testAskMessageID, createdAt: friday.Add(3 * time.Hour),
-	})
+	}
+	childID := insertSessionFixture(t, db, child)
 	answeredAt := nov2026(28, 9, 0)
 	insertResponse(t, db, childID, members[roster.Members[2].UserID], attendance.ChoiceT2330, answeredAt)
 
@@ -211,32 +227,24 @@ func TestLoadSessionView(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("LoadSessionView = found %v, err %v", found, err)
 	}
-	s := view.Session
-	saturday, _ := attendance.ParseDate("2026-11-28")
 	// The test database's TimeZone is neither UTC nor JST, so the date and
-	// the deadline must not shift.
-	if s.ID != attendance.SessionID(childID) || s.LegacyID != childID || s.WeekKey.String() != "2026-W48" ||
-		s.CandidateDate != saturday || s.Source != attendance.SourcePostponed ||
-		s.ParentSessionID != attendance.SessionID(parentID) || s.PostponeCount != 1 ||
-		s.Status != attendance.StatusAsking || s.CancelReason != attendance.CancelReasonNone ||
-		s.ChannelID != testChannelID || s.AskMessageID != testAskMessageID ||
-		!s.DeadlineAt.Equal(attendance.DeadlineOf(saturday)) || s.DeadlineAt.Location() != attendance.JST ||
-		s.DecidedStartAt != nil || s.ReminderAt != nil || s.ReminderSentAt != nil {
-		t.Errorf("session = %+v", s)
+	// the deadline must not shift, and times come back in JST.
+	fieldtest.Assert(t, "child", view, attendance.SessionView{
+		Session:   child.loaded(t, childID),
+		Responses: []attendance.Response{{MemberID: roster.Members[2].UserID, Choice: attendance.ChoiceT2330, AnsweredAt: answeredAt}},
+	})
+	if loc := view.Session.DeadlineAt.Location(); loc != attendance.JST {
+		t.Errorf("deadline location = %v, want JST", loc)
 	}
-	want := []attendance.Response{{MemberID: roster.Members[2].UserID, Choice: attendance.ChoiceT2330, AnsweredAt: answeredAt}}
-	if !slices.EqualFunc(view.Responses, want, sameResponse) {
-		t.Errorf("responses = %+v, want %+v", view.Responses, want)
+	if loc := view.Responses[0].AnsweredAt.Location(); loc != attendance.JST {
+		t.Errorf("answer time location = %v, want JST", loc)
 	}
 
-	parent, found, err := store.LoadSessionView(t.Context(), attendance.SessionID(parentID))
+	parentView, found, err := store.LoadSessionView(t.Context(), attendance.SessionID(parentID))
 	if err != nil || !found {
 		t.Fatalf("LoadSessionView(parent) = found %v, err %v", found, err)
 	}
-	if parent.Session.Status != attendance.StatusPostponed || parent.Session.CancelReason != attendance.CancelReasonAbsent ||
-		parent.Session.ParentSessionID != "" || parent.Session.PostponeCount != 0 || len(parent.Responses) != 0 {
-		t.Errorf("parent session = %+v", parent)
-	}
+	fieldtest.Assert(t, "parent", parentView, attendance.SessionView{Session: parent.loaded(t, parentID)})
 
 	if _, found, err := store.LoadSessionView(t.Context(), attendance.SessionID(uuid.NewString())); err != nil || found {
 		t.Errorf("LoadSessionView(unknown) = found %v, err %v; want not found", found, err)
@@ -469,17 +477,13 @@ func TestNextWake(t *testing.T) {
 			tc.arrange(t, db)
 
 			work, err := store.LoadWorkSchedule(t.Context())
-			got := work.NextWake(now)
 			if err != nil {
-				t.Fatalf("NextWake: %v", err)
+				t.Fatalf("LoadWorkSchedule: %v", err)
 			}
+			got := work.NextWake(now)
 			if !got.Equal(tc.want) || got.Location() != attendance.JST {
 				t.Errorf("NextWake = %v, want %v in JST", got, tc.want)
 			}
 		})
 	}
-}
-
-func sameResponse(a, b attendance.Response) bool {
-	return a.MemberID == b.MemberID && a.Choice == b.Choice && a.AnsweredAt.Equal(b.AnsweredAt)
 }
