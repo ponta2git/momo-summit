@@ -103,14 +103,23 @@ type Roster struct {
 	Members []Member
 }
 
-// MemberIndex returns the 0-based roster index for safe structured logging.
-func (r Roster) MemberIndex(id MemberID) (int, bool) {
+// Member returns the configured participant with the given user ID.
+func (r Roster) Member(id MemberID) (Member, bool) {
 	for _, m := range r.Members {
 		if m.UserID == id {
-			return m.Index, true
+			return m, true
 		}
 	}
-	return -1, false
+	return Member{}, false
+}
+
+// MemberIndex returns the 0-based roster index for safe structured logging.
+func (r Roster) MemberIndex(id MemberID) (int, bool) {
+	m, ok := r.Member(id)
+	if !ok {
+		return -1, false
+	}
+	return m.Index, true
 }
 
 // UserIDs returns all participant user IDs as plain strings.

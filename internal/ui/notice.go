@@ -28,7 +28,7 @@ func RenderNotice(p attendance.NoticePayload, roster attendance.Roster) (discord
 			return discord.Message{}, false
 		}
 		name := "<@" + string(p.ActorUserID) + ">"
-		if m, ok := findMember(roster, p.ActorUserID); ok {
+		if m, ok := roster.Member(p.ActorUserID); ok {
 			name = m.DisplayName
 		}
 		return rosterNotice("🛑 "+formatDate(date)+" の募集をキャンセルしました（実行: "+name+"）", roster), true
@@ -45,7 +45,7 @@ func renderWeeklyStop(p attendance.NoticePayload, roster attendance.Roster) (dis
 		return discord.Message{}, false
 	}
 	mentions := discord.MentionNone()
-	if _, ok := findMember(roster, p.ActorUserID); ok {
+	if _, ok := roster.Member(p.ActorUserID); ok {
 		mentions = discord.MentionUsers(string(p.ActorUserID))
 	}
 	return discord.Message{
@@ -95,7 +95,7 @@ func renderEventNotice(p attendance.NoticePayload, roster attendance.Roster) (di
 		}
 		ids = append(ids, id)
 		name := "<@" + id + ">"
-		if member, ok := findMember(roster, participant.MemberID); ok {
+		if member, ok := roster.Member(participant.MemberID); ok {
 			name = member.DisplayName
 			allowed = append(allowed, id)
 		}

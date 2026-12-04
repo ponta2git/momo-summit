@@ -47,15 +47,3 @@ func appendAnswerLines(lines []string, roster attendance.Roster, responses []att
 	}
 	return lines
 }
-
-func findMember(roster attendance.Roster, id attendance.MemberID) (attendance.Member, bool) {
-	if id == "" {
-		return attendance.Member{}, false
-	}
-	for _, m := range roster.Members {
-		if m.UserID == id {
-			return m, true
-		}
-	}
-	return attendance.Member{}, false
-}

@@ -38,7 +38,7 @@ func weeklyAskLabel(ws *attendance.WeeklySchedule, roster attendance.Roster) str
 		return "作成済み"
 	case ws.DisabledAt != nil:
 		// Stops migrated from the old bot may not record who stopped them.
-		if m, ok := findMember(roster, ws.DisabledBy); ok {
+		if m, ok := roster.Member(ws.DisabledBy); ok {
 			return "停止済み（実行: " + m.DisplayName + "）"
 		}
 		return "停止済み（実行者不明）"
