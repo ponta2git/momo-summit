@@ -193,6 +193,7 @@ func assertCalls(t *testing.T, dc *fakeDiscord, want ...dcCall) {
 func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 	t.Parallel()
 	validCustomID := ui.FormatAskCustomID(testSessionID, attendance.ChoiceT2200)
+	week := attendance.WeekKeyFromTime(testNow)
 	ack := dcCall{method: "DeferUpdate"}
 	followup := func(msg discord.Message) dcCall { return dcCall{method: "FollowupEphemeral", msg: msg} }
 	edit := func(msg discord.Message) dcCall { return dcCall{method: "EditReply", msg: msg} }
@@ -278,6 +279,12 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectInvalidButton))},
 		},
 		{
+			name:  "cancel_week confirmation button on a public message",
+			phase: phaseReady,
+			in:    button(ui.FormatCancelWeekCustomID(week, testSessionID, ui.ConfirmDecisionConfirm)),
+			want:  []dcCall{ack, followup(ui.RejectMessage(ui.RejectInvalidButton))},
+		},
+		{
 			name:  "ephemeral confirmation button while draining edits dialog",
 			phase: phaseDraining,
 			in:    ephemeralBtn(ui.FormatCancelCustomID(testSessionID, ui.ConfirmDecisionConfirm)),
@@ -293,6 +300,12 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 			name:  "abort cancel dialog edits dialog without DB",
 			phase: phaseReady,
 			in:    ephemeralBtn(ui.FormatCancelCustomID(testSessionID, ui.ConfirmDecisionAbort)),
+			want:  []dcCall{ack, edit(ui.ConfirmationAborted())},
+		},
+		{
+			name:  "abort cancel_week dialog edits dialog without DB",
+			phase: phaseReady,
+			in:    ephemeralBtn(ui.FormatCancelWeekCustomID(week, testSessionID, ui.ConfirmDecisionAbort)),
 			want:  []dcCall{ack, edit(ui.ConfirmationAborted())},
 		},
 	}
@@ -360,6 +373,55 @@ func TestConfirmationPreview(t *testing.T) {
 			assertCalls(t, dc, dcCall{method: ack}, dcCall{method: method, msg: tc.want})
 			if reads.reads.Load() != 1 || len(r.engine.cmdCh) != 0 {
 				t.Fatal("preview must use one read and no write")
+			}
+		})
+	}
+}
+
+func TestCancelWeekPreview(t *testing.T) {
+	t.Parallel()
+	week := attendance.WeekKeyFromTime(testNow)
+	stoppedAt := testNow.Add(-time.Hour)
+	for _, tc := range []struct {
+		name     string
+		schedule *attendance.WeeklySchedule
+		readErr  error
+		want     *discord.Message // nil expects a confirmation dialog for week
+	}{
+		{"uncreated opens dialog", nil, nil, nil},
+		{"already created reports conflict", &attendance.WeeklySchedule{WeekKey: week, AutoSessionID: testSessionID}, nil, new(ui.CancelWeekOutcomeMessage(attendance.OutcomeRejectedConflict))},
+		{"already disabled reports already set", &attendance.WeeklySchedule{WeekKey: week, DisabledAt: &stoppedAt}, nil, new(ui.CancelWeekOutcomeMessage(attendance.OutcomeRejectedAlreadySet))},
+		{"read failure reports read error", nil, errors.New("db down"), new(ui.ReadFailedMessage())},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reads := &fakeReads{err: tc.readErr, snapshot: attendance.StatusSnapshot{WeeklySchedule: tc.schedule}}
+			dc := &fakeDiscord{}
+			r := newTestRouter(phaseReady, reads, dc)
+			r.HandleInteraction(t.Context(), command("cancel_week"))
+			if reads.reads.Load() != 1 || len(reads.weeks) != 1 || reads.weeks[0] != week || len(r.engine.cmdCh) != 0 {
+				t.Fatalf("reads=%d weeks=%v queued=%d", reads.reads.Load(), reads.weeks, len(r.engine.cmdCh))
+			}
+			calls := dc.recorded()
+			if len(calls) != 2 || calls[0].method != "DeferReplyEphemeral" || calls[1].method != "EditReply" {
+				t.Fatalf("discord calls = %+v", calls)
+			}
+			if tc.want != nil {
+				if !reflect.DeepEqual(calls[1].msg, *tc.want) {
+					t.Fatalf("reply = %+v, want %+v", calls[1].msg, *tc.want)
+				}
+				return
+			}
+			dialog := calls[1].msg
+			if !strings.Contains(dialog.Content, week.String()) || len(dialog.Buttons) != 2 {
+				t.Fatalf("unexpected weekly dialog: %+v", dialog)
+			}
+			confirm, err := ui.ParseCustomID(dialog.Buttons[0].CustomID)
+			abort, abortErr := ui.ParseCustomID(dialog.Buttons[1].CustomID)
+			if err != nil || abortErr != nil || confirm.Kind != ui.CustomActionCancelWeek || abort.Kind != ui.CustomActionCancelWeek ||
+				confirm.WeekKey != week || abort.WeekKey != week || confirm.Nonce == "" || confirm.Nonce != abort.Nonce ||
+				confirm.Decision != ui.ConfirmDecisionConfirm || abort.Decision != ui.ConfirmDecisionAbort {
+				t.Fatalf("dialog custom IDs: confirm=(%+v, %v) abort=(%+v, %v)", confirm, err, abort, abortErr)
 			}
 		})
 	}
@@ -516,16 +578,17 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 }
 
 type fakeEngineStore struct {
-	weeklyFn        func(context.Context, time.Time, string) (attendance.WeeklyAskOutcome, error)
-	askFn           func(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
-	answerFn        func(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
-	confirmAbsentFn func(ctx context.Context, now time.Time, in attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error)
-	confirmCancelFn func(ctx context.Context, now time.Time, in attendance.ConfirmCancelInput) (attendance.CommandOutcome, error)
-	processDueFn    func(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error)
-	cancelExpiredFn func(ctx context.Context, now time.Time, id string) error
-	scheduleFn      func(ctx context.Context) (attendance.WorkSchedule, error)
-	completeFn      func(ctx context.Context, now time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error)
-	failFn          func(ctx context.Context, now time.Time, in attendance.DeliveryFailure) error
+	weeklyFn            func(context.Context, time.Time, string) (attendance.WeeklyAskOutcome, error)
+	askFn               func(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error)
+	answerFn            func(ctx context.Context, now time.Time, in attendance.AnswerInput) (attendance.CommandOutcome, error)
+	confirmAbsentFn     func(ctx context.Context, now time.Time, in attendance.ConfirmAbsentInput) (attendance.CommandOutcome, error)
+	confirmCancelFn     func(ctx context.Context, now time.Time, in attendance.ConfirmCancelInput) (attendance.CommandOutcome, error)
+	confirmCancelWeekFn func(ctx context.Context, now time.Time, in attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error)
+	processDueFn        func(ctx context.Context, now time.Time, roster attendance.Roster) (attendance.DueOutcome, error)
+	cancelExpiredFn     func(ctx context.Context, now time.Time, id string) error
+	scheduleFn          func(ctx context.Context) (attendance.WorkSchedule, error)
+	completeFn          func(ctx context.Context, now time.Time, in attendance.DeliveryConfirm) (attendance.DeliveryConfirmOutcome, error)
+	failFn              func(ctx context.Context, now time.Time, in attendance.DeliveryFailure) error
 }
 
 func (f *fakeEngineStore) Ask(ctx context.Context, now time.Time, channelID string) (attendance.CommandOutcome, error) {
@@ -556,7 +619,10 @@ func (f *fakeEngineStore) ConfirmCancel(ctx context.Context, now time.Time, in a
 	panic("unexpected cancel confirmation")
 }
 
-func (*fakeEngineStore) ConfirmCancelWeek(context.Context, time.Time, attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error) {
+func (f *fakeEngineStore) ConfirmCancelWeek(ctx context.Context, now time.Time, in attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error) {
+	if f.confirmCancelWeekFn != nil {
+		return f.confirmCancelWeekFn(ctx, now, in)
+	}
 	panic("unexpected weekly stop")
 }
 
@@ -610,6 +676,7 @@ func TestRouterMutationsAndReplies(t *testing.T) {
 	edit := func(msg discord.Message) dcCall { return dcCall{method: "EditReply", msg: msg} }
 	followup := func(msg discord.Message) dcCall { return dcCall{method: "FollowupEphemeral", msg: msg} }
 	timeBtn := button(ui.FormatAskCustomID(testSessionID, attendance.ChoiceT2230))
+	week := attendance.WeekKeyFromTime(testNow)
 	confirmBtn := func(customID string) discord.Interaction {
 		in := button(customID)
 		in.MessageEphemeral = true
@@ -693,6 +760,25 @@ func TestRouterMutationsAndReplies(t *testing.T) {
 				return attendance.CommandOutcome{Kind: attendance.OutcomeRejectedNotActive}, nil
 			}},
 			want: []dcCall{deferUpdate, edit(ui.CancelOutcomeMessage(attendance.OutcomeRejectedNotActive))},
+		},
+		{
+			name: "cancel_week confirmation edits private dialog",
+			in:   confirmBtn(ui.FormatCancelWeekCustomID(week, testSessionID, ui.ConfirmDecisionConfirm)),
+			store: &fakeEngineStore{confirmCancelWeekFn: func(_ context.Context, _ time.Time, in attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error) {
+				if in.WeekKey != week || in.Actor != testRoster().Members[0].UserID {
+					t.Errorf("ConfirmCancelWeek input = %+v", in)
+				}
+				return attendance.CommandOutcome{Kind: attendance.OutcomeAccepted}, nil
+			}},
+			want: []dcCall{deferUpdate, edit(ui.CancelWeekOutcomeMessage(attendance.OutcomeAccepted))},
+		},
+		{
+			name: "stale week confirmation reports week change",
+			in:   confirmBtn(ui.FormatCancelWeekCustomID(week, testSessionID, ui.ConfirmDecisionConfirm)),
+			store: &fakeEngineStore{confirmCancelWeekFn: func(context.Context, time.Time, attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error) {
+				return attendance.CommandOutcome{Kind: attendance.OutcomeRejectedExpired}, nil
+			}},
+			want: []dcCall{deferUpdate, edit(ui.CancelWeekOutcomeMessage(attendance.OutcomeRejectedExpired))},
 		},
 		{
 			name: "db error reports uncertain outcome",

@@ -306,6 +306,75 @@ func TestEngineTimerOpensFridayRecruitment(t *testing.T) {
 	})
 }
 
+func TestEngineFridayStartupChecksWeeklyAfterSettlementBeforeReady(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		friday := time.Date(2026, time.November, 27, 9, 0, 0, 0, attendance.JST)
+		overdue := friday.Add(-time.Hour)
+		futureDeadline := friday.Add(12 * time.Hour)
+
+		sessionAt := overdue
+		var dueCalls, weeklyCalls, readyCalls int
+		store := &fakeEngineStore{
+			scheduleFn: func(context.Context) (attendance.WorkSchedule, error) {
+				return attendance.WorkSchedule{SessionAt: sessionAt}, nil
+			},
+			processDueFn: func(context.Context, time.Time, attendance.Roster) (attendance.DueOutcome, error) {
+				dueCalls++
+				sessionAt = time.Time{}
+				return attendance.DueOutcome{DirtySessionIDs: []attendance.SessionID{testSessionID}}, nil
+			},
+			weeklyFn: func(_ context.Context, _ time.Time, channelID string) (attendance.WeeklyAskOutcome, error) {
+				weeklyCalls++
+				if channelID != testChannelID {
+					t.Errorf("EnsureWeeklyAsk channel = %q, want %q", channelID, testChannelID)
+				}
+				if readyCalls != 0 {
+					t.Error("onReady fired before weekly recruitment check succeeded")
+				}
+				if weeklyCalls == 1 {
+					return attendance.WeeklyAskOutcome{}, errors.New("temporary DB error")
+				}
+				sessionAt = futureDeadline
+				return attendance.WeeklyAskOutcome{Kind: attendance.WeeklyAskCreated, SessionID: "22222222-3333-4444-8555-666666666666"}, nil
+			},
+		}
+		dc := &fakeDiscord{}
+		opts := Options{
+			ChannelID:            testChannelID,
+			Roster:               testRoster(),
+			Logger:               slog.New(slog.DiscardHandler),
+			Clock:                func() time.Time { return friday.Add(time.Since(start)) },
+			LoopBackoffInitial:   10 * time.Millisecond,
+			LoopBackoffMax:       10 * time.Millisecond,
+			MaxSleep:             time.Hour,
+			RendererMaxRetrySpan: time.Minute,
+		}
+		rend := newRenderer(&fakeReads{}, dc, opts)
+		e := newEngine(store, dc, rend, opts)
+
+		go e.Run(t.Context(), func() {
+			readyCalls++
+			// Wake once more while an active non-due session exists to verify
+			// EnsureWeeklyAsk is not polled redundantly.
+			e.Wake()
+		})
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		close(e.stopCh)
+		<-e.Done()
+
+		if dueCalls != 1 || weeklyCalls != 2 || readyCalls != 1 {
+			t.Fatalf("due=%d weekly=%d ready=%d, want 1, 2, 1", dueCalls, weeklyCalls, readyCalls)
+		}
+		if dirty := rend.takeDue(friday, true); len(dirty) != 1 {
+			t.Fatalf("settled session must stay dirty despite weekly error: %+v", dirty)
+		}
+	})
+}
+
 func TestEngineSettlesDueBeforeReadyAndMarksDirtyOnCommitError(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

@@ -35,23 +35,6 @@ func CancelWeekConfirmDialog(week attendance.WeekKey, nonce string) discord.Mess
 	)
 }
 
-func CancelWeekOutcomeMessage(kind attendance.OutcomeKind) discord.Message {
-	switch kind {
-	case attendance.OutcomeAccepted:
-		return discord.Message{Content: "今週の金曜自動募集を停止しました。"}
-	case attendance.OutcomeRejectedExpired:
-		return discord.Message{Content: "確認後に週が変わりました。対象の週を確認してください。"}
-	case attendance.OutcomeRejectedConflict:
-		return discord.Message{Content: "今週の金曜自動募集はすでに作成されています。"}
-	case attendance.OutcomeRejectedAlreadySet:
-		return discord.Message{Content: "今週の金曜自動募集はすでに停止されています。"}
-	case attendance.OutcomeRejectedNotFound, attendance.OutcomeRejectedNotActive, attendance.OutcomeRejectedStaleMsg, attendance.OutcomeRejectedPendingMsg:
-		return CommandOutcomeMessage(kind)
-	default:
-		return CommandOutcomeMessage(kind)
-	}
-}
-
 func confirmDialog(content, confirmID, confirmLabel, abortID string) discord.Message {
 	return discord.Message{
 		Content: content,
@@ -81,6 +64,25 @@ func CancelOutcomeMessage(kind attendance.OutcomeKind) discord.Message {
 		return discord.Message{Content: "この募集のキャンセル期限に達しました。"}
 	case attendance.OutcomeRejectedPendingMsg, attendance.OutcomeRejectedStaleMsg,
 		attendance.OutcomeRejectedConflict, attendance.OutcomeRejectedAlreadySet:
+		return CommandOutcomeMessage(kind)
+	default:
+		return CommandOutcomeMessage(kind)
+	}
+}
+
+// CancelWeekOutcomeMessage renders the private result of /cancel_week preview and confirmation.
+func CancelWeekOutcomeMessage(kind attendance.OutcomeKind) discord.Message {
+	switch kind {
+	case attendance.OutcomeAccepted:
+		return discord.Message{Content: "今週の金曜自動募集を停止しました。"}
+	case attendance.OutcomeRejectedExpired:
+		return discord.Message{Content: "確認後に週が変わりました。対象の週を確認してください。"}
+	case attendance.OutcomeRejectedConflict:
+		return discord.Message{Content: "今週の金曜自動募集はすでに作成されています。"}
+	case attendance.OutcomeRejectedAlreadySet:
+		return discord.Message{Content: "今週の金曜自動募集はすでに停止されています。"}
+	case attendance.OutcomeRejectedNotFound, attendance.OutcomeRejectedNotActive,
+		attendance.OutcomeRejectedStaleMsg, attendance.OutcomeRejectedPendingMsg:
 		return CommandOutcomeMessage(kind)
 	default:
 		return CommandOutcomeMessage(kind)

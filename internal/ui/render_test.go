@@ -260,6 +260,14 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 		if !ok {
 			t.Fatal("valid cancelled notice rejected")
 		}
+		postponedMsg, ok := ui.RenderNotice(attendance.NoticePayload{
+			Kind:         attendance.NoticeKindPostponed,
+			SessionID:    session.ID,
+			CancelReason: attendance.CancelReasonAbsent,
+		}, roster)
+		if !ok {
+			t.Fatal("valid postponed notice rejected")
+		}
 		manualCancelMsg, ok := ui.RenderNotice(attendance.NoticePayload{
 			Kind:          attendance.NoticeKindManualCancelled,
 			SessionID:     session.ID,
@@ -271,6 +279,14 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 		}
 		if !strings.Contains(manualCancelMsg.Content, "（実行: "+actor.DisplayName+"）") {
 			t.Fatalf("manual cancel seed=(%d,%d) trial=%d: missing actor %q", seed1, seed2, trial, actor.DisplayName)
+		}
+		weeklyStopMsg, ok := ui.RenderNotice(attendance.NoticePayload{
+			Kind:        attendance.NoticeKindWeeklyAskDisabled,
+			WeekKey:     week.String(),
+			ActorUserID: actor.UserID,
+		}, roster)
+		if !ok {
+			t.Fatal("valid weekly stop notice rejected")
 		}
 		statusMsg := ui.RenderStatus(now, snap, roster)
 		if !strings.Contains(statusMsg.Content, "停止済み（実行: "+actor.DisplayName+"）") {
@@ -289,7 +305,9 @@ func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 			{"decided notice", decidedMsg, membersOnly, " : 23:00", true},
 			{"reminder notice", reminderMsg, membersOnly, "", false},
 			{"cancelled notice", cancelledMsg, membersOnly, "", false},
+			{"postponed notice", postponedMsg, discord.MentionNone(), "", false},
 			{"manual cancel notice", manualCancelMsg, membersOnly, "", false},
+			{"weekly stop notice", weeklyStopMsg, discord.MentionUsers(string(actor.UserID)), "", false},
 			{"private status", statusMsg, discord.MentionNone(), " : 未回答", true},
 		} {
 			if !reflect.DeepEqual(tc.msg.Mentions, tc.want) {
@@ -528,6 +546,32 @@ func TestConfirmationMessages(t *testing.T) {
 	checkPlain("cancel not found", ui.CancelOutcomeMessage(attendance.OutcomeRejectedNotFound), "キャンセルできる進行中の募集がありません。")
 	checkPlain("cancel not active", ui.CancelOutcomeMessage(attendance.OutcomeRejectedNotActive), "キャンセルできる進行中の募集がありません。")
 	checkPlain("cancel expired", ui.CancelOutcomeMessage(attendance.OutcomeRejectedExpired), "この募集のキャンセル期限に達しました。")
+
+	week, err := attendance.ParseWeekKey("2026-W17")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nonce = "33333333-4444-4555-8666-777777777777"
+	weekly := ui.CancelWeekConfirmDialog(week, nonce)
+	if weekly.Content != "2026-W17 の金曜自動募集を停止しますか？ 手動募集は引き続き利用できます。" ||
+		!reflect.DeepEqual(weekly.Mentions, discord.MentionNone()) || len(weekly.Buttons) != 2 {
+		t.Fatalf("weekly dialog = %+v", weekly)
+	}
+	if weekly.Buttons[0].Label != "金曜自動募集を停止する" || weekly.Buttons[0].Style != discord.ButtonStyleDanger || weekly.Buttons[0].Disabled ||
+		weekly.Buttons[1].Label != "取りやめる" || weekly.Buttons[1].Style != discord.ButtonStyleSecondary || weekly.Buttons[1].Disabled {
+		t.Fatalf("weekly buttons = %+v", weekly.Buttons)
+	}
+	for i, decision := range []ui.ConfirmDecision{ui.ConfirmDecisionConfirm, ui.ConfirmDecisionAbort} {
+		parsed, err := ui.ParseCustomID(weekly.Buttons[i].CustomID)
+		if err != nil || parsed.Kind != ui.CustomActionCancelWeek || parsed.WeekKey != week ||
+			parsed.Nonce != nonce || parsed.Decision != decision || parsed.SessionLegacyID != "" {
+			t.Errorf("weekly button %d custom_id %q parsed as (%+v, %v)", i, weekly.Buttons[i].CustomID, parsed, err)
+		}
+	}
+	checkPlain("cancel_week accepted", ui.CancelWeekOutcomeMessage(attendance.OutcomeAccepted), "今週の金曜自動募集を停止しました。")
+	checkPlain("cancel_week expired", ui.CancelWeekOutcomeMessage(attendance.OutcomeRejectedExpired), "確認後に週が変わりました。対象の週を確認してください。")
+	checkPlain("cancel_week conflict", ui.CancelWeekOutcomeMessage(attendance.OutcomeRejectedConflict), "今週の金曜自動募集はすでに作成されています。")
+	checkPlain("cancel_week already set", ui.CancelWeekOutcomeMessage(attendance.OutcomeRejectedAlreadySet), "今週の金曜自動募集はすでに停止されています。")
 }
 
 func TestRenderInitialAsk(t *testing.T) {
@@ -623,6 +667,43 @@ func TestRenderEventNotices(t *testing.T) {
 	check("🛑 2026-04-24(金) の募集をキャンセルしました（実行: メンバーA）")
 	p.ActorUserID = "7"
 	check("🛑 2026-04-24(金) の募集をキャンセルしました（実行: <@7>）")
+
+	for _, tc := range []struct {
+		name         string
+		payload      attendance.NoticePayload
+		wantContent  string
+		wantMentions discord.Mentions
+	}{
+		{
+			name:         "postponed by absence has no mentions",
+			payload:      attendance.NoticePayload{SessionID: testSessionID, Kind: attendance.NoticeKindPostponed, CancelReason: attendance.CancelReasonAbsent},
+			wantContent:  "🛑 今回は予定がそろわなかったため、お流れです。",
+			wantMentions: discord.MentionNone(),
+		},
+		{
+			name:         "postponed by deadline has no mentions",
+			payload:      attendance.NoticePayload{SessionID: testSessionID, Kind: attendance.NoticeKindPostponed, CancelReason: attendance.CancelReasonDeadlineUnanswered},
+			wantContent:  "🛑 21:30 までに4人分の回答がそろわなかったため、今回はお流れです。",
+			wantMentions: discord.MentionNone(),
+		},
+		{
+			name:         "weekly stop mentions only actor in roster",
+			payload:      attendance.NoticePayload{Kind: attendance.NoticeKindWeeklyAskDisabled, WeekKey: "2026-W17", ActorUserID: roster.Members[1].UserID},
+			wantContent:  "🛑 2026-W17 の金曜自動募集はお休みです。手動募集は利用できます。（実行: <@" + string(roster.Members[1].UserID) + ">）",
+			wantMentions: discord.MentionUsers(string(roster.Members[1].UserID)),
+		},
+		{
+			name:         "weekly stop drops mention if actor left roster",
+			payload:      attendance.NoticePayload{Kind: attendance.NoticeKindWeeklyAskDisabled, WeekKey: "2026-W17", ActorUserID: "7"},
+			wantContent:  "🛑 2026-W17 の金曜自動募集はお休みです。手動募集は利用できます。（実行: <@7>）",
+			wantMentions: discord.MentionNone(),
+		},
+	} {
+		msg, ok := ui.RenderNotice(tc.payload, roster)
+		if !ok || msg.Content != tc.wantContent || !reflect.DeepEqual(msg.Mentions, tc.wantMentions) || len(msg.Buttons) != 0 {
+			t.Fatalf("%s: got (%+v, %t), want content %q mentions %+v", tc.name, msg, ok, tc.wantContent, tc.wantMentions)
+		}
+	}
 
 	zeroTime := time.Time{}
 	dupParticipants := baseParticipants()

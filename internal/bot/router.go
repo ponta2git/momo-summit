@@ -232,7 +232,8 @@ func (r *router) previewCancelWeek(ctx context.Context, in discord.Interaction) 
 	}
 	nonce, err := uuid.NewRandom()
 	if err != nil {
-		return ui.TryAgainLaterMessage()
+		r.log.WarnContext(ctx, "weekly confirmation nonce failed", slog.Any("interaction", in))
+		return ui.ReadFailedMessage()
 	}
 	return ui.CancelWeekConfirmDialog(week, nonce.String())
 }

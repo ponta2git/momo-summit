@@ -69,7 +69,10 @@ func renderCancelledNotice(p attendance.NoticePayload, roster attendance.Roster)
 		return discord.Message{}, false
 	}
 	if p.Kind == attendance.NoticeKindPostponed {
-		return discord.Message{Content: content}, p.CancelReason != attendance.CancelReasonSaturdayCancelled
+		if p.CancelReason == attendance.CancelReasonSaturdayCancelled {
+			return discord.Message{}, false
+		}
+		return discord.Message{Content: content}, true
 	}
 	return rosterNotice(content, roster), true
 }

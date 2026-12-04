@@ -71,7 +71,7 @@ type attendanceDiscord struct {
 	fakeDiscord
 	gateway   chan discord.EventHandler
 	edits     chan publicEdit
-	postCount int
+	postCount atomic.Int64
 }
 
 func (f *attendanceDiscord) OpenGateway(ctx context.Context, handle discord.EventHandler, _ func(error)) error {
@@ -82,8 +82,7 @@ func (f *attendanceDiscord) OpenGateway(ctx context.Context, handle discord.Even
 
 func (f *attendanceDiscord) SendChannelMessage(_ context.Context, msg discord.Message) (string, error) {
 	f.record("SendChannelMessage", msg)
-	f.postCount++
-	return strconv.Itoa(f.postCount), nil
+	return strconv.FormatInt(f.postCount.Add(1), 10), nil
 }
 
 func (f *attendanceDiscord) EditChannelMessage(ctx context.Context, id string, msg discord.Message) error {
@@ -167,12 +166,7 @@ func TestManualAskThroughGateway(t *testing.T) {
 		t.Fatalf("missing bound post: %+v, %v", snap, err)
 	}
 	view := *snap.ActiveSession
-	var posts []discord.Message
-	for _, call := range dc.recorded() {
-		if call.method == "SendChannelMessage" {
-			posts = append(posts, call.msg)
-		}
-	}
+	posts := sentPosts(dc)
 	want := ui.RenderAskMessage(view, opts.Roster)
 	var noticeID string
 	var attempts int
@@ -244,12 +238,7 @@ func TestManualAskThroughGateway(t *testing.T) {
 	if in := awaitValue(t, retries.delivered); in.IsInitialAsk {
 		t.Fatal("reminder bound as a recruitment post")
 	}
-	posts = nil
-	for _, call := range dc.recorded() {
-		if call.method == "SendChannelMessage" {
-			posts = append(posts, call.msg)
-		}
-	}
+	posts = sentPosts(dc)
 	if len(posts) != 3 || !strings.Contains(posts[1].Content, "開催です！\n\n開始: 23:00\n回答内訳:") ||
 		!strings.HasSuffix(posts[2].Content, "⏰ 15分後に開始です（23:00 開始）") {
 		t.Fatalf("public posts: %+v", posts)
@@ -406,12 +395,7 @@ func TestConfirmationClosesPublicRecruitment(t *testing.T) {
 				t.Fatalf("repeat confirmation = %+v, want %+v", replay, tc.wantReplay)
 			}
 
-			var posts []discord.Message
-			for _, call := range dc.recorded() {
-				if call.method == "SendChannelMessage" {
-					posts = append(posts, call.msg)
-				}
-			}
+			posts := sentPosts(dc)
 			if len(posts) != 2 || !strings.HasSuffix(posts[1].Content, tc.publicNotice) ||
 				!reflect.DeepEqual(posts[1].Mentions, discord.MentionUsers(testRoster().UserIDs()...)) {
 				t.Fatalf("public posts: %+v", posts)

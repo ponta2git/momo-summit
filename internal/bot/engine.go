@@ -220,8 +220,12 @@ func (e *engine) runCycle(ctx context.Context) (next time.Time, dirty []attendan
 	}
 	if (due || work.SessionAt.IsZero()) && attendance.InWeeklyAskWindow(now) && !isClosed(e.stopCh) {
 		out, err := e.store.EnsureWeeklyAsk(ctx, now, e.opts.ChannelID)
-		if err != nil || out.Kind == attendance.WeeklyAskCreated {
+		if err != nil {
 			return time.Time{}, dirty, err
+		}
+		if out.Kind == attendance.WeeklyAskCreated {
+			e.log.InfoContext(ctx, "weekly recruitment created", slog.String("session_id", string(out.SessionID)))
+			return time.Time{}, dirty, nil
 		}
 	}
 	if due {
