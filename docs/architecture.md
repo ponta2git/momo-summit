@@ -7,7 +7,7 @@
 - **本書が正本とするもの**: 設計原則、パッケージ責務と依存グラフ（DAG）、並行制御・共有 DB・Discord・起動/停止の不変条件、終了コード、設定分離とチューニングの制約条件、採用ライブラリの選定根拠と却下した代替案。
 - **他の正本へ委ねるもの**:
   - 業務仕様: [requirements.md](./requirements.md) / 外部契約: [contracts.md](./contracts.md) / 基盤条件: [infrastructure.md](./infrastructure.md) / テスト設計: [testing.md](./testing.md) / 開発手順: [development.md](./development.md) / 運用手順: [operations.md](./operations.md)
-  - 現行の型・関数・ファイル構成: [main.go](../main.go) および `internal/` のソースコード
+  - 現行の型・関数・ファイル構成: ルートの `main` パッケージ（[main.go](../main.go)・[startup.go](../startup.go)）および `internal/` のソースコード
   - チューニング既定値: [internal/config/tuning.go](../internal/config/tuning.go)
   - 依存ライブラリの版: [go.mod](../go.mod) / 静的検査規則: [.golangci.yml](../.golangci.yml)
 - **更新と改善の考え方**: パッケージ内部のファイル分割や非公開構造、既定値の微調整はソースコードを正とし、本書の不変条件と各正本契約を満たす限り、より単純で堅牢な設計へ自律的に改善してよい。パッケージ構成・依存方向・不変条件・終了コード・採用ライブラリ・主要なトレードオフ判断を見直すときは本書も同時に更新する。

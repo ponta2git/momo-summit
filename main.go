@@ -17,9 +17,10 @@ import (
 	"momo-summit/internal/config"
 	"momo-summit/internal/discord"
 	"momo-summit/internal/postgres"
-	"momo-summit/internal/ui"
 )
 
+// Process exit codes defined in docs/architecture.md. A Go runtime panic exits
+// with 2 on its own.
 const (
 	exitOK       = 0
 	exitInternal = 1
@@ -32,6 +33,8 @@ func main() {
 	os.Exit(run())
 }
 
+// run starts the bot, serves until a shutdown signal or a fatal precondition
+// failure, and returns the process exit code.
 func run() int {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
@@ -46,28 +49,12 @@ func run() int {
 		logger.ErrorContext(signalCtx, "configuration invalid", slog.Any("problems", err))
 		return exitConfig
 	}
-
-	// Apply code fallback memory limit only when Go runtime GOMEMLIMIT is unset.
-	if debug.SetMemoryLimit(-1) == math.MaxInt64 {
-		debug.SetMemoryLimit(cfg.Tuning.MemoryLimitBytes)
-	}
-
+	applyMemoryLimit(cfg.Tuning.MemoryLimitBytes)
 	logStartupMetadata(signalCtx, logger)
 
 	roster := buildRoster(cfg.Members)
 
-	store, err := postgres.Open(cfg.DatabaseURL.Value(), postgres.Options{
-		MaxOpenConns:     cfg.Tuning.DBMaxOpenConns,
-		MaxIdleConns:     cfg.Tuning.DBMaxIdleConns,
-		ConnMaxIdle:      cfg.Tuning.DBConnMaxIdle,
-		ReadConcurrency:  cfg.Tuning.DBReadConcurrency,
-		ConnectTimeout:   cfg.Tuning.DBConnectTimeout,
-		StatementTimeout: cfg.Tuning.DBStatementTimeout,
-		LockTimeout:      cfg.Tuning.DBLockTimeout,
-		IdleInTxTimeout:  cfg.Tuning.DBIdleInTxTimeout,
-		PeekTimeout:      cfg.Tuning.DBPeekTimeout,
-		TxTimeout:        cfg.Tuning.DBTxTimeout,
-	})
+	store, err := postgres.Open(cfg.DatabaseURL.Value(), postgresOptions(cfg.Tuning))
 	if err != nil {
 		logger.ErrorContext(signalCtx, "database open failed", slog.Any("error", err))
 		return exitDatabase
@@ -77,35 +64,89 @@ func run() int {
 	})
 	defer closeStore()
 
-	if code, ok := runStartupStep(signalCtx, logger, "check_cutover", cfg.Tuning, store.CheckCutoverResiduals,
-		postgres.ErrPrecondition, exitDatabase); !ok {
-		return code
+	start := starter{log: logger, tuning: cfg.Tuning}
+	startupTargets, err := start.prepareDatabase(signalCtx, store, roster)
+	if err != nil {
+		return exitCode(signalCtx, err)
 	}
 
-	var recovery attendance.StartupRecovery
-	if code, ok := runStartupStep(signalCtx, logger, "recover_startup", cfg.Tuning, func(ctx context.Context) error {
-		rec, recErr := store.RecoverStartup(ctx, roster, attendance.Snapshot(time.Now()))
-		recovery = rec
-		return recErr
-	}, postgres.ErrPrecondition, exitDatabase); !ok {
-		return code
+	dc, err := discord.NewClient(discordOptions(cfg, roster, logger))
+	if err != nil {
+		logger.ErrorContext(signalCtx, "discord client init failed", slog.Any("error", err))
+		return exitDiscord
 	}
-	logger.InfoContext(signalCtx, "database startup recovery complete",
-		slog.Int("members_added", recovery.MembersAdded),
-		slog.Int("members_renamed", recovery.MembersRenamed),
-		slog.Int("recovered_failed_notifications", recovery.RecoveredFailedCount),
-	)
-
-	var startupTargets []attendance.SessionID
-	if code, ok := runStartupStep(signalCtx, logger, "load_startup_render_targets", cfg.Tuning, func(ctx context.Context) error {
-		targets, readErr := store.LoadStartupRenderTargets(ctx)
-		startupTargets = targets
-		return readErr
-	}, postgres.ErrPrecondition, exitDatabase); !ok {
-		return code
+	setup, err := start.prepareDiscord(signalCtx, dc)
+	if err != nil {
+		return exitCode(signalCtx, err)
 	}
 
-	dc, err := discord.NewClient(discord.Options{
+	app := bot.New(store, store, dc, botOptions(cfg, roster, logger, setup))
+	runErr := app.Run(signalCtx, startupTargets)
+	closeStore()
+
+	code := exitCode(signalCtx, runErr)
+	switch code {
+	case exitOK:
+		logger.InfoContext(context.WithoutCancel(signalCtx), "shutdown complete")
+	case exitInternal:
+		logger.ErrorContext(context.WithoutCancel(signalCtx), "unexpected runtime termination", slog.Any("error", runErr))
+	}
+	return code
+}
+
+// exitCode maps the error that ended startup or the runtime to the exit code.
+// Without a precondition failure, only a shutdown signal ends the process
+// normally; anything else is an unexpected termination.
+func exitCode(signalCtx context.Context, err error) int {
+	switch {
+	case errors.Is(err, postgres.ErrPrecondition):
+		return exitDatabase
+	case errors.Is(err, discord.ErrPrecondition):
+		return exitDiscord
+	case signalCtx.Err() != nil && (err == nil || errors.Is(err, context.Canceled)):
+		return exitOK
+	default:
+		return exitInternal
+	}
+}
+
+// applyMemoryLimit sets the fallback soft memory limit only when GOMEMLIMIT
+// has not set one.
+func applyMemoryLimit(limit int64) {
+	if debug.SetMemoryLimit(-1) == math.MaxInt64 {
+		debug.SetMemoryLimit(limit)
+	}
+}
+
+func buildRoster(members []config.MemberConfig) attendance.Roster {
+	out := make([]attendance.Member, len(members))
+	for i, m := range members {
+		out[i] = attendance.Member{
+			UserID:      attendance.MemberID(m.UserID),
+			DisplayName: m.DisplayName,
+			Index:       i,
+		}
+	}
+	return attendance.Roster{Members: out}
+}
+
+func postgresOptions(t config.Tuning) postgres.Options {
+	return postgres.Options{
+		MaxOpenConns:     t.DBMaxOpenConns,
+		MaxIdleConns:     t.DBMaxIdleConns,
+		ConnMaxIdle:      t.DBConnMaxIdle,
+		ReadConcurrency:  t.DBReadConcurrency,
+		ConnectTimeout:   t.DBConnectTimeout,
+		StatementTimeout: t.DBStatementTimeout,
+		LockTimeout:      t.DBLockTimeout,
+		IdleInTxTimeout:  t.DBIdleInTxTimeout,
+		PeekTimeout:      t.DBPeekTimeout,
+		TxTimeout:        t.DBTxTimeout,
+	}
+}
+
+func discordOptions(cfg config.Config, roster attendance.Roster, logger *slog.Logger) discord.Options {
+	return discord.Options{
 		Token:               cfg.DiscordToken.Value(),
 		GuildID:             cfg.Discord.GuildID,
 		ChannelID:           cfg.Discord.ChannelID,
@@ -116,56 +157,16 @@ func run() int {
 		IdentifyMinInterval: cfg.Tuning.IdentifyMinInterval,
 		IdentifyMaxPer24h:   cfg.Tuning.IdentifyMaxPer24h,
 		Logger:              logger,
-	})
-	if err != nil {
-		logger.ErrorContext(signalCtx, "discord client init failed", slog.Any("error", err))
-		return exitDiscord
 	}
+}
 
-	var preflight discord.PreflightInfo
-	if code, ok := runStartupStep(signalCtx, logger, "discord_preflight", cfg.Tuning, func(ctx context.Context) error {
-		info, pErr := dc.Preflight(ctx)
-		if pErr != nil {
-			return pErr
-		}
-		preflight = info
-		return nil
-	}, discord.ErrPrecondition, exitDiscord); !ok {
-		return code
-	}
-
-	if preflight.SessionStartRemaining <= cfg.Tuning.SessionStartMinRemain && preflight.SessionStartResetAfter > 0 {
-		logger.WarnContext(signalCtx, "discord session_start_limit low; waiting for reset",
-			slog.Int("remaining", preflight.SessionStartRemaining),
-			slog.Int64("reset_after_ms", preflight.SessionStartResetAfter.Milliseconds()),
-		)
-		if !waitOrSignal(signalCtx, preflight.SessionStartResetAfter) {
-			return exitOK
-		}
-	}
-
-	commandSyncPending := false
-	syncCtx, cancelSync := context.WithTimeout(signalCtx, cfg.Tuning.DiscordSendTimeout)
-	syncErr := dc.SyncCommands(syncCtx, preflight.ApplicationID, ui.SlashCommands())
-	cancelSync()
-	if syncErr != nil {
-		if signalCtx.Err() != nil {
-			return exitOK
-		}
-		if errors.Is(syncErr, discord.ErrPrecondition) {
-			logger.ErrorContext(signalCtx, "discord command sync precondition failed", slog.Any("error", syncErr))
-			return exitDiscord
-		}
-		logger.WarnContext(signalCtx, "initial slash command sync failed transiently; deferring retry", slog.Any("error", syncErr))
-		commandSyncPending = true
-	}
-
-	app := bot.New(store, store, dc, bot.Options{
+func botOptions(cfg config.Config, roster attendance.Roster, logger *slog.Logger, setup discordSetup) bot.Options {
+	return bot.Options{
 		GuildID:                cfg.Discord.GuildID,
 		ChannelID:              cfg.Discord.ChannelID,
 		Roster:                 roster,
-		ApplicationID:          preflight.ApplicationID,
-		CommandSyncPending:     commandSyncPending,
+		ApplicationID:          setup.applicationID,
+		CommandSyncPending:     setup.commandSyncPending,
 		Logger:                 logger,
 		Clock:                  time.Now,
 		CommandQueueCap:        cfg.Tuning.CommandQueueCap,
@@ -181,82 +182,7 @@ func run() int {
 		MaxSleep:               cfg.Tuning.MaxSleep,
 		ShutdownGrace:          cfg.Tuning.ShutdownGrace,
 		ShutdownCancelWait:     cfg.Tuning.ShutdownCancelWait,
-	})
-
-	runErr := app.Run(signalCtx, startupTargets)
-	closeStore()
-	switch {
-	case runErr == nil && signalCtx.Err() != nil:
-		logger.InfoContext(context.WithoutCancel(signalCtx), "shutdown complete")
-		return exitOK
-	case errors.Is(runErr, discord.ErrPrecondition):
-		return exitDiscord
-	case errors.Is(runErr, postgres.ErrPrecondition):
-		return exitDatabase
-	default:
-		logger.ErrorContext(context.WithoutCancel(signalCtx), "unexpected runtime termination", slog.Any("error", runErr))
-		return exitInternal
 	}
-}
-
-func runStartupStep(
-	signalCtx context.Context,
-	logger *slog.Logger,
-	op string,
-	tuning config.Tuning,
-	fn func(context.Context) error,
-	preconditionSentinel error,
-	preconditionExit int,
-) (int, bool) {
-	for attempt := 1; ; attempt++ {
-		err := fn(signalCtx)
-		if err == nil {
-			return exitOK, true
-		}
-		if signalCtx.Err() != nil {
-			return exitOK, false
-		}
-		if errors.Is(err, preconditionSentinel) {
-			logger.ErrorContext(signalCtx, "startup precondition failed",
-				slog.String("op", op),
-				slog.Any("error", err),
-			)
-			return preconditionExit, false
-		}
-		delay := bot.JitteredBackoff(tuning.StartupRetryInitial, tuning.StartupRetryMax, attempt, 0)
-		logger.WarnContext(signalCtx, "startup step failed transiently; retrying",
-			slog.String("op", op),
-			slog.Int("attempt", attempt),
-			slog.Int64("retry_in_ms", delay.Milliseconds()),
-			slog.Any("error", err),
-		)
-		if !waitOrSignal(signalCtx, delay) {
-			return exitOK, false
-		}
-	}
-}
-
-func waitOrSignal(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
-}
-
-func buildRoster(members []config.MemberConfig) attendance.Roster {
-	out := make([]attendance.Member, len(members))
-	for i, m := range members {
-		out[i] = attendance.Member{
-			UserID:      attendance.MemberID(m.UserID),
-			DisplayName: m.DisplayName,
-			Index:       i,
-		}
-	}
-	return attendance.Roster{Members: out}
 }
 
 func closeStoreWithTimeout(ctx context.Context, logger *slog.Logger, store *postgres.Store, timeout time.Duration) {
