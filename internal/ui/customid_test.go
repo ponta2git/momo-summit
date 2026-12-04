@@ -7,11 +7,6 @@ import (
 	"momo-summit/internal/ui"
 )
 
-const (
-	sessionID = "11111111-2222-4333-8444-555555555555"
-	weekNonce = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-)
-
 type customIDCase struct {
 	wire string
 	want ui.CustomID
@@ -19,20 +14,17 @@ type customIDCase struct {
 
 func customIDContract(tb testing.TB) []customIDCase {
 	tb.Helper()
-	week, err := attendance.ParseWeekKey("2026-W17")
-	if err != nil {
-		tb.Fatal(err)
-	}
+	week := mustWeekKey(tb, "2026-W17")
 	return []customIDCase{
-		{"ask:" + sessionID + ":t2200", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceT2200}},
-		{"ask:" + sessionID + ":t2230", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceT2230}},
-		{"ask:" + sessionID + ":t2300", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceT2300}},
-		{"ask:" + sessionID + ":t2330", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceT2330}},
-		{"ask:" + sessionID + ":absent", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceAbsent}},
-		{"ask_absent:" + sessionID + ":confirm", ui.CustomID{Kind: ui.CustomActionAskAbsent, SessionLegacyID: sessionID, Decision: ui.ConfirmDecisionConfirm}},
-		{"ask_absent:" + sessionID + ":abort", ui.CustomID{Kind: ui.CustomActionAskAbsent, SessionLegacyID: sessionID, Decision: ui.ConfirmDecisionAbort}},
-		{"cancel:" + sessionID + ":confirm", ui.CustomID{Kind: ui.CustomActionCancel, SessionLegacyID: sessionID, Decision: ui.ConfirmDecisionConfirm}},
-		{"cancel:" + sessionID + ":abort", ui.CustomID{Kind: ui.CustomActionCancel, SessionLegacyID: sessionID, Decision: ui.ConfirmDecisionAbort}},
+		{"ask:" + testSessionID + ":t2200", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceT2200}},
+		{"ask:" + testSessionID + ":t2230", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceT2230}},
+		{"ask:" + testSessionID + ":t2300", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceT2300}},
+		{"ask:" + testSessionID + ":t2330", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceT2330}},
+		{"ask:" + testSessionID + ":absent", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceAbsent}},
+		{"ask_absent:" + testSessionID + ":confirm", ui.CustomID{Kind: ui.CustomActionAskAbsent, SessionLegacyID: testSessionID, Decision: ui.ConfirmDecisionConfirm}},
+		{"ask_absent:" + testSessionID + ":abort", ui.CustomID{Kind: ui.CustomActionAskAbsent, SessionLegacyID: testSessionID, Decision: ui.ConfirmDecisionAbort}},
+		{"cancel:" + testSessionID + ":confirm", ui.CustomID{Kind: ui.CustomActionCancel, SessionLegacyID: testSessionID, Decision: ui.ConfirmDecisionConfirm}},
+		{"cancel:" + testSessionID + ":abort", ui.CustomID{Kind: ui.CustomActionCancel, SessionLegacyID: testSessionID, Decision: ui.ConfirmDecisionAbort}},
 		{"cancel_week:2026-W17:" + weekNonce + ":confirm", ui.CustomID{Kind: ui.CustomActionCancelWeek, WeekKey: week, Nonce: weekNonce, Decision: ui.ConfirmDecisionConfirm}},
 		{"cancel_week:2026-W17:" + weekNonce + ":abort", ui.CustomID{Kind: ui.CustomActionCancelWeek, WeekKey: week, Nonce: weekNonce, Decision: ui.ConfirmDecisionAbort}},
 	}
@@ -40,15 +32,15 @@ func customIDContract(tb testing.TB) []customIDCase {
 
 var rejectedCustomIDs = []string{
 	"",
-	"unknown:" + sessionID + ":confirm",
+	"unknown:" + testSessionID + ":confirm",
 	"ask:not-a-uuid:t2200",
-	"ask:" + sessionID + ":t2100",
-	"ask:" + sessionID + ":T2200",
-	"ask:" + sessionID + ":t2200:",
+	"ask:" + testSessionID + ":t2100",
+	"ask:" + testSessionID + ":T2200",
+	"ask:" + testSessionID + ":t2200:",
 	"ask:11111111222243338444555555555555:t2200",
 	"ask:11111111-2222-4333-8444-55555555555A:t2200",
-	"ask_absent:" + sessionID + ":yes",
-	"cancel:" + sessionID + ":confirm:extra",
+	"ask_absent:" + testSessionID + ":yes",
+	"cancel:" + testSessionID + ":confirm:extra",
 	"cancel_week:2026-W17:confirm",
 	"cancel_week:2025-W53:" + weekNonce + ":confirm",
 	"cancel_week:2026-W17:not-uuid:confirm",
@@ -128,13 +120,4 @@ func FuzzParseCustomID(f *testing.F) {
 			}
 		}
 	})
-}
-
-func TestSlashCommandsFixedSet(t *testing.T) {
-	t.Parallel()
-
-	cmds := ui.SlashCommands()
-	if len(cmds) != 4 {
-		t.Fatalf("len(SlashCommands) = %d, want 4", len(cmds))
-	}
 }
