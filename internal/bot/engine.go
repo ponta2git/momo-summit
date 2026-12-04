@@ -79,10 +79,12 @@ func (e *engine) Health() (consecutiveFailures int64, lastSuccess time.Time) {
 	return e.consecutiveFailures.Load(), lastSuccess
 }
 
-// Enqueue submits a write command without blocking. Returns (replyCh, accepted, draining).
+// Enqueue submits a write command without blocking. The reply arrives on
+// replies when queued is true. Otherwise draining tells a stopping engine
+// apart from a full queue.
 func (e *engine) Enqueue(
 	exec func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error),
-) (<-chan commandReply, bool, bool) {
+) (replies <-chan commandReply, queued, draining bool) {
 	replyCh := make(chan commandReply, 1)
 	cmd := engineCommand{
 		deadline: e.opts.Clock().Add(e.opts.CommandEnqueueDeadline),
