@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"time"
 
 	"momo-summit/internal/attendance"
@@ -23,6 +24,11 @@ func formatDateTime(t time.Time) string {
 	return formatDate(attendance.DateFromTime(t)) + " " + formatClock(t) + " JST"
 }
 
+const (
+	absentLabel     = "今回は欠席"
+	unansweredLabel = "未回答"
+)
+
 // choiceLabel returns the display label of a choice, or unansweredLabel for an
 // unset or unrecognized choice.
 func choiceLabel(c attendance.Choice) string {
@@ -35,15 +41,25 @@ func choiceLabel(c attendance.Choice) string {
 	return unansweredLabel
 }
 
-const (
-	absentLabel     = "今回は欠席"
-	unansweredLabel = "未回答"
-)
-
 // appendAnswerLines lists every roster member's latest answer in roster order.
 func appendAnswerLines(lines []string, roster attendance.Roster, responses []attendance.Response) []string {
 	for _, m := range roster.Members {
 		lines = append(lines, "- "+m.DisplayName+" : "+choiceLabel(attendance.MemberChoice(responses, m.UserID)))
 	}
 	return lines
+}
+
+// mention renders a Discord user mention. Whether it pings is decided
+// separately by the message's allowed mentions.
+func mention(userID string) string {
+	return "<@" + userID + ">"
+}
+
+// mentionLine renders mentions of userIDs separated by spaces.
+func mentionLine(userIDs []string) string {
+	mentions := make([]string, len(userIDs))
+	for i, id := range userIDs {
+		mentions[i] = mention(id)
+	}
+	return strings.Join(mentions, " ")
 }

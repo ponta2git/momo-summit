@@ -12,7 +12,7 @@ import (
 // RenderNotice rebuilds a public post from immutable outbox inputs. The
 // allowlist is restricted to members still in the configured roster.
 func RenderNotice(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
-	if p.Kind != attendance.NoticeKindWeeklyAskDisabled && (!isCanonicalUUID(string(p.SessionID)) || (p.LegacyID != "" && !isCanonicalUUID(p.LegacyID))) {
+	if p.Kind != attendance.NoticeKindWeeklyAskDisabled && !hasCanonicalSessionIDs(p) {
 		return discord.Message{}, false
 	}
 	switch p.Kind {
@@ -23,20 +23,27 @@ func RenderNotice(p attendance.NoticePayload, roster attendance.Roster) (discord
 	case attendance.NoticeKindCancelled, attendance.NoticeKindPostponed:
 		return renderCancelledNotice(p, roster)
 	case attendance.NoticeKindManualCancelled:
-		date, err := attendance.ParseDate(p.CandidateDate)
-		if err != nil || !isCanonicalSnowflake(string(p.ActorUserID)) {
-			return discord.Message{}, false
-		}
-		name := "<@" + string(p.ActorUserID) + ">"
-		if m, ok := roster.Member(p.ActorUserID); ok {
-			name = m.DisplayName
-		}
-		return rosterNotice("🛑 "+formatDate(date)+" の募集をキャンセルしました（実行: "+name+"）", roster), true
+		return renderManualCancelled(p, roster)
 	case attendance.NoticeKindWeeklyAskDisabled:
 		return renderWeeklyStop(p, roster)
 	default:
 		return discord.Message{}, false
 	}
+}
+
+// hasCanonicalSessionIDs reports whether a session notice addresses its
+// session by canonical UUIDs, as every custom_id built from it must.
+func hasCanonicalSessionIDs(p attendance.NoticePayload) bool {
+	return isCanonicalUUID(string(p.SessionID)) && (p.LegacyID == "" || isCanonicalUUID(p.LegacyID))
+}
+
+func renderManualCancelled(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
+	date, err := attendance.ParseDate(p.CandidateDate)
+	if err != nil || !isCanonicalSnowflake(string(p.ActorUserID)) {
+		return discord.Message{}, false
+	}
+	name, _ := displayName(roster, p.ActorUserID)
+	return rosterNotice("🛑 "+formatDate(date)+" の募集をキャンセルしました（実行: "+name+"）", roster), true
 }
 
 func renderWeeklyStop(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
@@ -49,7 +56,7 @@ func renderWeeklyStop(p attendance.NoticePayload, roster attendance.Roster) (dis
 		mentions = discord.MentionUsers(string(p.ActorUserID))
 	}
 	return discord.Message{
-		Content:  "🛑 " + week.String() + " の金曜自動募集はお休みです。手動募集は利用できます。（実行: <@" + string(p.ActorUserID) + ">）",
+		Content:  "🛑 " + week.String() + " の金曜自動募集はお休みです。手動募集は利用できます。（実行: " + mention(string(p.ActorUserID)) + "）",
 		Mentions: mentions,
 	}, true
 }
@@ -94,9 +101,8 @@ func renderEventNotice(p attendance.NoticePayload, roster attendance.Roster) (di
 			return discord.Message{}, false
 		}
 		ids = append(ids, id)
-		name := "<@" + id + ">"
-		if member, ok := roster.Member(participant.MemberID); ok {
-			name = member.DisplayName
+		name, inRoster := displayName(roster, participant.MemberID)
+		if inRoster {
 			allowed = append(allowed, id)
 		}
 		if p.Kind == attendance.NoticeKindDecided {
@@ -124,10 +130,11 @@ func isCanonicalSnowflake(s string) bool {
 	return err == nil && n > 0 && strconv.FormatUint(n, 10) == s
 }
 
-func mentionLine(ids []string) string {
-	mentions := make([]string, 0, len(ids))
-	for _, id := range ids {
-		mentions = append(mentions, "<@"+id+">")
+// displayName returns a roster member's configured name. A member who has
+// left the roster is shown as a mention instead; inRoster reports which.
+func displayName(roster attendance.Roster, id attendance.MemberID) (name string, inRoster bool) {
+	if m, ok := roster.Member(id); ok {
+		return m.DisplayName, true
 	}
-	return strings.Join(mentions, " ")
+	return mention(string(id)), false
 }
