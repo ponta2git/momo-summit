@@ -151,13 +151,15 @@ linters:
             - pkg: momo-summit/internal/config
               desc: internal/bot は config を直接 import せず Options 経由で受ける
         test_support_only:
-          # pgtest は testing を import するため、本番コードから使うとバイナリに入る。
+          # テスト支援パッケージは testing を import するため、本番コードから使うとバイナリに入る。
           files:
             - $all
             - "!$test"
           deny:
             - pkg: momo-summit/internal/postgres/pgtest
               desc: 統合テスト用の pgtest は _test.go からだけ import する
+            - pkg: momo-summit/internal/fieldtest
+              desc: フィールド比較の fieldtest は _test.go からだけ import する
 
     forbidigo:
       forbid:

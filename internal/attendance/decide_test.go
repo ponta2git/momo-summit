@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"momo-summit/internal/attendance"
+	"momo-summit/internal/fieldtest"
 )
 
 func TestStartSlot(t *testing.T) {
@@ -312,8 +313,8 @@ func TestSessionCloseAbsentAndCancel(t *testing.T) {
 				cancelled, cancelNotice := s.CloseCancel(actor)
 				wantCancelled := s
 				wantCancelled.Status, wantCancelled.CancelReason = attendance.StatusCompleted, attendance.CancelReasonManualCancelled
-				assertFields(t, name+": CloseCancel session", cancelled, wantCancelled)
-				assertFields(t, name+": CloseCancel notice", cancelNotice, attendance.NoticePayload{
+				fieldtest.Assert(t, name+": CloseCancel session", cancelled, wantCancelled)
+				fieldtest.Assert(t, name+": CloseCancel notice", cancelNotice, attendance.NoticePayload{
 					Kind:          attendance.NoticeKindManualCancelled,
 					SessionID:     canonicalID,
 					LegacyID:      wantLegacyField,
@@ -360,13 +361,13 @@ func TestSessionCloseAbsentAndCancel(t *testing.T) {
 					}
 
 					closed, notice := s.CloseAbsent(now.UTC())
-					assertFields(t, name+": CloseAbsent session", closed, wantClosed)
-					assertFields(t, name+": CloseAbsent notice", notice, wantNotice)
+					fieldtest.Assert(t, name+": CloseAbsent session", closed, wantClosed)
+					fieldtest.Assert(t, name+": CloseAbsent notice", notice, wantNotice)
 					child, hasChild := closed.PostponedChild()
 					if hasChild != postponed {
 						t.Fatalf("%s: PostponedChild ok = %t, want %t", name, hasChild, postponed)
 					}
-					assertFields(t, name+": PostponedChild", child, wantChild)
+					fieldtest.Assert(t, name+": PostponedChild", child, wantChild)
 				}
 			}
 		}
@@ -667,7 +668,7 @@ func TestSettleDueMatchesSpecification(t *testing.T) {
 		if !ok {
 			continue
 		}
-		assertFields(t, c.String(), got, want)
+		fieldtest.Assert(t, c.String(), got, want)
 		if at := got.Session.ReminderSentAt; at != nil && at.Location() != attendance.JST {
 			t.Fatalf("%v: reminder_sent_at = %v, want JST", c, at)
 		}

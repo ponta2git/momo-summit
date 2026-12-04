@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"momo-summit/internal/attendance"
+	"momo-summit/internal/fieldtest"
 )
 
 func TestNoticePayloadDedupeKey(t *testing.T) {
@@ -92,7 +93,7 @@ func TestMarshalPayloadRoundTripsAndHashesItsText(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &got); err != nil {
 			t.Fatalf("case %d: payload %s does not decode: %v", i, raw, err)
 		}
-		if !sameFields(got, want) {
+		if !fieldtest.Equal(got, want) {
 			t.Fatalf("case %d: payload %s decodes to %+v, want %+v", i, raw, got, want)
 		}
 		sum := sha256.Sum256([]byte(raw))
