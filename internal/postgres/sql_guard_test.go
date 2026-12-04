@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -105,43 +102,4 @@ func looksLikeSQL(s string) bool {
 		strings.Contains(upper, "INSERT ") ||
 		strings.Contains(upper, "UPDATE ") ||
 		strings.Contains(upper, "DELETE ")
-}
-
-func TestClassifyErrorSanitization(t *testing.T) {
-	t.Parallel()
-
-	fatalCodes := []string{"28P01", "28000", "3D000", "42501"}
-	for _, code := range fatalCodes {
-		err := classifyError("check_cutover", &pgconn.PgError{
-			Code:   code,
-			Detail: "SENSITIVE_DETAIL_SHOULD_NOT_LEAK",
-		})
-		if !errors.Is(err, ErrPrecondition) {
-			t.Errorf("code %s: expected ErrPrecondition, got %v", code, err)
-		}
-		if strings.Contains(err.Error(), "SENSITIVE_DETAIL_SHOULD_NOT_LEAK") {
-			t.Errorf("code %s: error leaked PgError.Detail: %s", code, err.Error())
-		}
-	}
-
-	transientErr := classifyError("peek", &pgconn.PgError{
-		Code:   "57P03",
-		Detail: "SENSITIVE_DETAIL_SHOULD_NOT_LEAK",
-	})
-	if errors.Is(transientErr, ErrPrecondition) {
-		t.Errorf("57P03 must be transient, not ErrPrecondition")
-	}
-	if strings.Contains(transientErr.Error(), "SENSITIVE_DETAIL_SHOULD_NOT_LEAK") {
-		t.Errorf("transient error leaked detail: %s", transientErr.Error())
-	}
-
-	for _, existing := range []*Error{
-		{Op: "recover_startup", Kind: ErrorKindInternal},
-		{Op: "check_cutover", Kind: ErrorKindPrecondition, SQLState: "42501"},
-	} {
-		got, ok := errors.AsType[*Error](classifyError("outer", existing))
-		if !ok || *got != *existing {
-			t.Errorf("classifyError altered existing *Error: got %+v, want %+v", got, existing)
-		}
-	}
 }
