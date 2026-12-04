@@ -21,11 +21,6 @@ func (s Secret) Value() string {
 	return s.value
 }
 
-// IsEmpty reports whether the wrapped secret has no non-empty value.
-func (s Secret) IsEmpty() bool {
-	return s.value == ""
-}
-
 // String implements fmt.Stringer without leaking the secret.
 func (s Secret) String() string {
 	return redactedValue
