@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,36 +16,15 @@ import (
 	"momo-summit/internal/config"
 )
 
-func TestDefaultTuningValid(t *testing.T) {
-	t.Parallel()
-	if err := config.DefaultTuning().Validate(); err != nil {
-		t.Fatalf("DefaultTuning().Validate() failed: %v", err)
-	}
-}
-
-func TestLoadValidExampleTOML(t *testing.T) {
-	t.Parallel()
-
-	rawTOML := exampleTOML(t)
-	//nolint:gosec // synthetic test fixture values
-	env := map[string]string{
+// validEnv returns the three environment inputs of a valid configuration,
+// with the example document from the repository.
+func validEnv(tb testing.TB) map[string]string {
+	tb.Helper()
+	//nolint:gosec // fictional credentials for tests
+	return map[string]string{
 		"DISCORD_TOKEN":      "example-bot-token",
 		"DATABASE_URL":       "postgresql://pooler.example.com/summit?sslmode=require",
-		"SUMMIT_CONFIG_TOML": rawTOML,
-	}
-
-	cfg, err := config.Load(mapLookup(env))
-	if err != nil {
-		t.Fatalf("Load() unexpected error: %v", err)
-	}
-	if cfg.Discord.GuildID != "123456789012345678" {
-		t.Fatalf("guild_id = %q, want 123456789012345678", cfg.Discord.GuildID)
-	}
-	if len(cfg.Members) != 4 {
-		t.Fatalf("len(Members) = %d, want 4", len(cfg.Members))
-	}
-	if cfg.DiscordToken.String() != "[REDACTED]" || fmt.Sprintf("%#v", cfg.DatabaseURL) != "[REDACTED]" {
-		t.Fatalf("Secret formatting leaked value")
+		"SUMMIT_CONFIG_TOML": exampleTOML(tb),
 	}
 }
 
@@ -55,6 +35,46 @@ func exampleTOML(tb testing.TB) string {
 		tb.Fatalf("read config.example.toml: %v", err)
 	}
 	return string(rawTOML)
+}
+
+func mapLookup(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		v, ok := m[k]
+		return v, ok
+	}
+}
+
+// TestLoadValidExampleTOML checks every field Load returns for the example
+// document, so the example stays a valid configuration.
+func TestLoadValidExampleTOML(t *testing.T) {
+	t.Parallel()
+
+	env := validEnv(t)
+	cfg, err := config.Load(mapLookup(env))
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.DiscordToken.Value() != env["DISCORD_TOKEN"] || cfg.DatabaseURL.Value() != env["DATABASE_URL"] {
+		t.Errorf("Load() did not keep the supplied credentials")
+	}
+	if want := (config.DiscordConfig{GuildID: "123456789012345678", ChannelID: "223456789012345678"}); cfg.Discord != want {
+		t.Errorf("Discord = %+v, want %+v", cfg.Discord, want)
+	}
+	wantMembers := []config.MemberConfig{
+		{UserID: "323456789012345678", DisplayName: "メンバーA"},
+		{UserID: "423456789012345678", DisplayName: "メンバーB"},
+		{UserID: "523456789012345678", DisplayName: "メンバーC"},
+		{UserID: "623456789012345678", DisplayName: "メンバーD"},
+	}
+	if !slices.Equal(cfg.Members, wantMembers) {
+		t.Errorf("Members = %+v, want %+v", cfg.Members, wantMembers)
+	}
+	if cfg.Tuning != config.DefaultTuning() {
+		t.Errorf("Tuning = %+v, want the defaults", cfg.Tuning)
+	}
+	if cfg.DiscordToken.String() != "[REDACTED]" || fmt.Sprintf("%#v", cfg.DatabaseURL) != "[REDACTED]" {
+		t.Errorf("Secret formatting leaked value")
+	}
 }
 
 func TestLoadSanitizesErrorsAndUnknownKeys(t *testing.T) {
@@ -108,14 +128,9 @@ func TestLoadSanitizesErrorsAndUnknownKeys(t *testing.T) {
 
 func TestLoadRequiresEachEnvironmentInput(t *testing.T) {
 	t.Parallel()
-	doc := exampleTOML(t)
 	for _, field := range []config.Field{config.FieldDiscordToken, config.FieldDatabaseURL, config.FieldSummitConfigTOML} {
 		for _, present := range []bool{false, true} {
-			env := map[string]string{
-				"DISCORD_TOKEN":      "example-token",
-				"DATABASE_URL":       "postgres://example.invalid/db",
-				"SUMMIT_CONFIG_TOML": doc,
-			}
+			env := validEnv(t)
 			if present {
 				env[string(field)] = " \t\n"
 			} else {
@@ -158,34 +173,22 @@ display_name = "B"
 	if !ok {
 		t.Fatalf("expected *config.Error, got %v", err)
 	}
-
-	has := func(f config.Field, r config.Reason) bool {
-		for _, p := range cfgErr.Problems {
-			if p.Field == f && p.Reason == r {
-				return true
-			}
-		}
-		return false
+	// Every problem is reported, and nothing else; the order is not part of
+	// the contract.
+	want := []config.Problem{
+		{Field: config.FieldDiscordGuildID, Reason: config.ReasonNotSnowflake},
+		{Field: config.FieldMembers, Reason: config.ReasonWrongCount},
+		{Field: config.FieldMemberDisplayName, Reason: config.ReasonTooLong},
+		{Field: config.FieldMemberUserID, Reason: config.ReasonDuplicate},
 	}
-
-	if !has(config.FieldDiscordGuildID, config.ReasonNotSnowflake) {
-		t.Errorf("missing guild_id not_snowflake in %+v", cfgErr.Problems)
+	got := slices.Clone(cfgErr.Problems)
+	byFieldThenReason := func(a, b config.Problem) int {
+		return cmp.Or(cmp.Compare(a.Field, b.Field), cmp.Compare(a.Reason, b.Reason))
 	}
-	if !has(config.FieldMembers, config.ReasonWrongCount) {
-		t.Errorf("missing members wrong_count in %+v", cfgErr.Problems)
-	}
-	if !has(config.FieldMemberUserID, config.ReasonDuplicate) {
-		t.Errorf("missing member user_id duplicate in %+v", cfgErr.Problems)
-	}
-	if !has(config.FieldMemberDisplayName, config.ReasonTooLong) {
-		t.Errorf("missing member display_name too_long in %+v", cfgErr.Problems)
-	}
-}
-
-func mapLookup(m map[string]string) func(string) (string, bool) {
-	return func(k string) (string, bool) {
-		v, ok := m[k]
-		return v, ok
+	slices.SortFunc(got, byFieldThenReason)
+	slices.SortFunc(want, byFieldThenReason)
+	if !slices.Equal(got, want) {
+		t.Errorf("problems = %+v, want %+v", got, want)
 	}
 }
 
