@@ -72,15 +72,3 @@ func (s *Store) RecoverStartup(ctx context.Context, roster attendance.Roster, no
 	}
 	return out, nil
 }
-
-func execRowsAffected(ctx context.Context, tx *sql.Tx, query string, args ...any) (int, error) {
-	res, err := tx.ExecContext(ctx, query, args...)
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return int(n), nil
-}

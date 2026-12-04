@@ -29,7 +29,7 @@ SELECT id::text FROM public.sessions
 
 		// A separate READ COMMITTED statement sees answers that committed
 		// while the timer was waiting for the lock.
-		view, err := readSessionView(tx.QueryContext(ctx, querySessionByIDSQL, string(id)))
+		view, err := querySessionView(ctx, tx, querySessionByIDSQL, string(id))
 		if err != nil || view == nil {
 			return err
 		}

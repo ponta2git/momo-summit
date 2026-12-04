@@ -29,6 +29,9 @@ ON CONFLICT (week_key) DO NOTHING`, week.String(), now)
 	return schedule, nil
 }
 
+// ConfirmCancelWeek stops this week's Friday auto-ask while it has not been
+// created or stopped yet, and enqueues the public stop notice. A confirmation
+// pinned to a previous week is rejected as expired.
 func (s *Store) ConfirmCancelWeek(ctx context.Context, now time.Time, in attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error) {
 	if in.WeekKey != attendance.WeekKeyFromTime(now) {
 		return attendance.CommandOutcome{Kind: attendance.OutcomeRejectedExpired}, nil
@@ -59,6 +62,9 @@ UPDATE public.weekly_ask_schedules
 	return out, err
 }
 
+// EnsureWeeklyAsk creates this week's Friday auto-ask session and its
+// recruitment post inside the Friday window unless the week was stopped,
+// already has one, or another session occupies the slot.
 func (s *Store) EnsureWeeklyAsk(ctx context.Context, now time.Time, channelID string) (attendance.WeeklyAskOutcome, error) {
 	if !attendance.InWeeklyAskWindow(now) {
 		return attendance.WeeklyAskOutcome{Kind: attendance.WeeklyAskSkippedOutsideWindow}, nil

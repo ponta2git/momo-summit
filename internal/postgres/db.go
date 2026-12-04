@@ -151,6 +151,19 @@ func (s *Store) withReadSlot(ctx context.Context, op string, fn func(ctx context
 	}
 }
 
+// execRowsAffected runs a write statement and reports how many rows it changed.
+func execRowsAffected(ctx context.Context, tx *sql.Tx, query string, args ...any) (int, error) {
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
 // newCanonicalUUID generates a canonical UUIDv4 string shared by id and legacy_id.
 func newCanonicalUUID() (string, error) {
 	u, err := uuid.NewRandom()
