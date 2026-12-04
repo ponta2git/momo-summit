@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"momo-summit/internal/attendance"
@@ -14,14 +13,14 @@ import (
 )
 
 // Bot coordinates the runtime lifecycle (renderer, single-writer engine,
-// Gateway connection, optional command sync retry, and 27-second graceful drain).
+// Gateway connection, optional command sync retry, and bounded graceful drain).
 type Bot struct {
 	engine *engine
 	rend   *renderer
 	router *router
 	dc     DiscordClient
 	opts   Options
-	phase  atomic.Int32
+	phase  atomicPhase
 	log    *slog.Logger
 }
 
@@ -39,7 +38,7 @@ func New(store EngineStore, reads ReadStore, dc DiscordClient, opts Options) *Bo
 		opts: opts,
 		log:  opts.Logger.With(slog.String("component", "bot")),
 	}
-	b.phase.Store(int32(phaseStarting))
+	b.phase.Store(phaseStarting)
 	b.rend = newRenderer(reads, dc, opts)
 	b.engine = newEngine(store, dc, b.rend, opts)
 	b.router = newRouter(reads, b.engine, dc, &b.phase, opts)
@@ -56,7 +55,7 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 	var stopOnce sync.Once
 	triggerStop := func() {
 		stopOnce.Do(func() {
-			b.phase.Store(int32(phaseDraining))
+			b.phase.Store(phaseDraining)
 			b.dc.StopIdentify(workCtx)
 			close(stopCh)
 		})
@@ -84,7 +83,7 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 	// outbox delivery proceed independently of Gateway availability.
 	go b.rend.Run(workCtx, stopCh)
 	go b.engine.Run(workCtx, func() {
-		if b.phase.CompareAndSwap(int32(phaseStarting), int32(phaseReady)) {
+		if b.phase.CompareAndSwap(phaseStarting, phaseReady) {
 			b.log.InfoContext(workCtx, "bot ready")
 		}
 	})
@@ -124,7 +123,17 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 	}
 	cancelGW()
 
-	// Drain within ShutdownGrace (18s), then force-cancel workCtx and wait ShutdownCancelWait (3s).
+	b.awaitDrain(workCtx, cancelWork, &handlers)
+
+	// Close Gateway after drain so in-flight responses finish cleanly.
+	b.dc.CloseGateway(context.WithoutCancel(workCtx))
+	return fatalErr
+}
+
+// awaitDrain waits for the engine, the renderer and the interaction handlers
+// to finish. Work still running after ShutdownGrace is cancelled through
+// cancelWork and given ShutdownCancelWait more before shutdown goes on.
+func (b *Bot) awaitDrain(ctx context.Context, cancelWork context.CancelFunc, handlers *interactionHandlers) {
 	drained := make(chan struct{})
 	go func() {
 		<-b.engine.Done()
@@ -133,25 +142,26 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 		close(drained)
 	}()
 
-	graceTimer := time.NewTimer(b.opts.ShutdownGrace)
-	select {
-	case <-drained:
-		graceTimer.Stop()
-	case <-graceTimer.C:
-		b.log.WarnContext(workCtx, "shutdown grace elapsed; cancelling remaining work")
-		cancelWork()
-		cancelTimer := time.NewTimer(b.opts.ShutdownCancelWait)
-		select {
-		case <-drained:
-			cancelTimer.Stop()
-		case <-cancelTimer.C:
-			b.log.WarnContext(workCtx, "forced drain timeout exceeded")
-		}
+	if closedWithin(drained, b.opts.ShutdownGrace) {
+		return
 	}
+	b.log.WarnContext(ctx, "shutdown grace elapsed; cancelling remaining work")
+	cancelWork()
+	if !closedWithin(drained, b.opts.ShutdownCancelWait) {
+		b.log.WarnContext(ctx, "forced drain timeout exceeded")
+	}
+}
 
-	// Close Gateway after drain so in-flight responses finish cleanly.
-	b.dc.CloseGateway(context.WithoutCancel(workCtx))
-	return fatalErr
+// closedWithin reports whether done is closed within d.
+func closedWithin(done <-chan struct{}, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // interactionHandlers tracks active interaction goroutines while the Gateway

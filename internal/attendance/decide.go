@@ -119,57 +119,69 @@ func (v SessionView) SettleDue(now time.Time, roster Roster) (DueTransition, boo
 		if now.Before(s.DeadlineAt) {
 			return DueTransition{}, false
 		}
-		participants, ok := rosterParticipants(v.Responses, roster)
-		slot, slotOK := StartSlot(roster, v.Responses)
-		if !ok || !slotOK {
-			closed, notice := s.closeCancelled(now, CancelReasonDeadlineUnanswered)
-			return DueTransition{Session: closed, Notice: &notice}, true
-		}
-		s.DecidedStartAt = new(StartTimeOf(s.CandidateDate, slot))
-		s.ReminderAt = new(ReminderOf(s.CandidateDate, slot))
-		s.Status = StatusDecided
-		var held []MemberID
-		if s.ReminderAt.Sub(now) < ReminderOmitThreshold {
-			s.Status, s.ReminderSentAt = StatusCompleted, new(now)
-			held = participantIDs(participants)
-		}
-		notice := sessionNotice(s, NoticeKindDecided)
-		notice.StartAt = s.DecidedStartAt
-		notice.Participants = participants
-		return DueTransition{Session: s, HeldParticipants: held, Notice: &notice}, true
-
+		return v.settleDeadline(now, roster), true
 	case StatusDecided:
 		if s.ReminderAt == nil || s.DecidedStartAt == nil || now.Before(*s.ReminderAt) {
 			return DueTransition{}, false
 		}
-		participants, ok := rosterParticipants(v.Responses, roster)
-		if !ok {
-			// Responses are frozen once ASKING closes; fall back to them if
-			// the configured roster changed before recovery.
-			participants, ok = frozenParticipants(v.Responses)
-		}
-		if !ok {
-			return DueTransition{}, false
-		}
-		s.Status, s.ReminderSentAt = StatusCompleted, new(now)
-		held := participantIDs(participants)
-		var notice *NoticePayload
-		if now.Before(*s.DecidedStartAt) {
-			n := sessionNotice(s, NoticeKindReminder)
-			n.StartAt = new(s.DecidedStartAt.In(JST))
-			n.Participants = make([]NoticeParticipant, len(held))
-			for i, id := range held {
-				n.Participants[i] = NoticeParticipant{MemberID: id}
-			}
-			notice = &n
-		}
-		return DueTransition{Session: s, HeldParticipants: held, Notice: notice}, true
-
+		return v.settleReminder(now, roster)
 	case StatusCompleted, StatusPostponed, StatusSkipped:
 		return DueTransition{}, false
 	default:
 		return DueTransition{}, false
 	}
+}
+
+// settleDeadline decides an ASKING session at its deadline. It is held at the
+// latest chosen time when every roster member chose a time, and cancelled or
+// postponed otherwise. A start too close for the reminder completes it at once.
+func (v SessionView) settleDeadline(now time.Time, roster Roster) DueTransition {
+	s := v.Session
+	participants, ok := rosterParticipants(v.Responses, roster)
+	slot, slotOK := StartSlot(roster, v.Responses)
+	if !ok || !slotOK {
+		closed, notice := s.closeCancelled(now, CancelReasonDeadlineUnanswered)
+		return DueTransition{Session: closed, Notice: &notice}
+	}
+	s.DecidedStartAt = new(StartTimeOf(s.CandidateDate, slot))
+	s.ReminderAt = new(ReminderOf(s.CandidateDate, slot))
+	s.Status = StatusDecided
+	var held []MemberID
+	if s.ReminderAt.Sub(now) < ReminderOmitThreshold {
+		s.Status, s.ReminderSentAt = StatusCompleted, new(now)
+		held = participantIDs(participants)
+	}
+	notice := sessionNotice(s, NoticeKindDecided)
+	notice.StartAt = s.DecidedStartAt
+	notice.Participants = participants
+	return DueTransition{Session: s, HeldParticipants: held, Notice: &notice}
+}
+
+// settleReminder completes a DECIDED session at its reminder time and records
+// who held it. The reminder is sent only while the start is still ahead.
+func (v SessionView) settleReminder(now time.Time, roster Roster) (DueTransition, bool) {
+	s := v.Session
+	participants, ok := rosterParticipants(v.Responses, roster)
+	if !ok {
+		// Responses are frozen once ASKING closes; fall back to them if
+		// the configured roster changed before recovery.
+		participants, ok = frozenParticipants(v.Responses)
+	}
+	if !ok {
+		return DueTransition{}, false
+	}
+	s.Status, s.ReminderSentAt = StatusCompleted, new(now)
+	held := participantIDs(participants)
+	if !now.Before(*s.DecidedStartAt) {
+		return DueTransition{Session: s, HeldParticipants: held}, true
+	}
+	notice := sessionNotice(s, NoticeKindReminder)
+	notice.StartAt = new(s.DecidedStartAt.In(JST))
+	notice.Participants = make([]NoticeParticipant, len(held))
+	for i, id := range held {
+		notice.Participants[i] = NoticeParticipant{MemberID: id}
+	}
+	return DueTransition{Session: s, HeldParticipants: held, Notice: &notice}, true
 }
 
 // CloseAbsent settles a confirmed absence and builds the parent session's notice.

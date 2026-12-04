@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"momo-summit/internal/attendance"
+	"momo-summit/internal/fieldtest"
 	"momo-summit/internal/postgres/pgtest"
 )
 
@@ -50,6 +51,43 @@ func testRoster() attendance.Roster {
 		{UserID: "523456789012345678", DisplayName: "メンバーC", Index: 2},
 		{UserID: "623456789012345678", DisplayName: "メンバーD", Index: 3},
 	}}
+}
+
+// assertResult fails unless a store call succeeded and returned exactly
+// want, compared field by field.
+func assertResult[T any](t *testing.T, what string, got T, err error, want T) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	fieldtest.Assert(t, what, got, want)
+}
+
+// outcome is the command outcome of kind that redraws the dirty sessions:
+// an accepted answer, absence or cancellation names its session, and every
+// other outcome names none.
+func outcome(kind attendance.OutcomeKind, dirty ...attendance.SessionID) attendance.CommandOutcome {
+	return attendance.CommandOutcome{Kind: kind, DirtySessionIDs: dirty}
+}
+
+// mustDate parses a YYYY-MM-DD literal that the test knows to be valid.
+func mustDate(t *testing.T, s string) attendance.Date {
+	t.Helper()
+	d, err := attendance.ParseDate(s)
+	if err != nil {
+		t.Fatalf("ParseDate(%q): %v", s, err)
+	}
+	return d
+}
+
+// mustWeekKey parses a YYYY-Www literal that the test knows to be valid.
+func mustWeekKey(t *testing.T, s string) attendance.WeekKey {
+	t.Helper()
+	w, err := attendance.ParseWeekKey(s)
+	if err != nil {
+		t.Fatalf("ParseWeekKey(%q): %v", s, err)
+	}
+	return w
 }
 
 func mustExec(t *testing.T, db *sql.DB, query string, args ...any) {

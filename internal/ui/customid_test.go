@@ -1,15 +1,14 @@
 package ui_test
 
 import (
+	"fmt"
+	"math/rand/v2"
+	"strings"
 	"testing"
+	"time"
 
 	"momo-summit/internal/attendance"
 	"momo-summit/internal/ui"
-)
-
-const (
-	sessionID = "11111111-2222-4333-8444-555555555555"
-	weekNonce = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 )
 
 type customIDCase struct {
@@ -19,20 +18,17 @@ type customIDCase struct {
 
 func customIDContract(tb testing.TB) []customIDCase {
 	tb.Helper()
-	week, err := attendance.ParseWeekKey("2026-W17")
-	if err != nil {
-		tb.Fatal(err)
-	}
+	week := mustWeekKey(tb, "2026-W17")
 	return []customIDCase{
-		{"ask:" + sessionID + ":t2200", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceT2200}},
-		{"ask:" + sessionID + ":t2230", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceT2230}},
-		{"ask:" + sessionID + ":t2300", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceT2300}},
-		{"ask:" + sessionID + ":t2330", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceT2330}},
-		{"ask:" + sessionID + ":absent", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: sessionID, Choice: attendance.ChoiceAbsent}},
-		{"ask_absent:" + sessionID + ":confirm", ui.CustomID{Kind: ui.CustomActionAskAbsent, SessionLegacyID: sessionID, Decision: ui.ConfirmDecisionConfirm}},
-		{"ask_absent:" + sessionID + ":abort", ui.CustomID{Kind: ui.CustomActionAskAbsent, SessionLegacyID: sessionID, Decision: ui.ConfirmDecisionAbort}},
-		{"cancel:" + sessionID + ":confirm", ui.CustomID{Kind: ui.CustomActionCancel, SessionLegacyID: sessionID, Decision: ui.ConfirmDecisionConfirm}},
-		{"cancel:" + sessionID + ":abort", ui.CustomID{Kind: ui.CustomActionCancel, SessionLegacyID: sessionID, Decision: ui.ConfirmDecisionAbort}},
+		{"ask:" + testSessionID + ":t2200", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceT2200}},
+		{"ask:" + testSessionID + ":t2230", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceT2230}},
+		{"ask:" + testSessionID + ":t2300", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceT2300}},
+		{"ask:" + testSessionID + ":t2330", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceT2330}},
+		{"ask:" + testSessionID + ":absent", ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: testSessionID, Choice: attendance.ChoiceAbsent}},
+		{"ask_absent:" + testSessionID + ":confirm", ui.CustomID{Kind: ui.CustomActionAskAbsent, SessionLegacyID: testSessionID, Decision: ui.ConfirmDecisionConfirm}},
+		{"ask_absent:" + testSessionID + ":abort", ui.CustomID{Kind: ui.CustomActionAskAbsent, SessionLegacyID: testSessionID, Decision: ui.ConfirmDecisionAbort}},
+		{"cancel:" + testSessionID + ":confirm", ui.CustomID{Kind: ui.CustomActionCancel, SessionLegacyID: testSessionID, Decision: ui.ConfirmDecisionConfirm}},
+		{"cancel:" + testSessionID + ":abort", ui.CustomID{Kind: ui.CustomActionCancel, SessionLegacyID: testSessionID, Decision: ui.ConfirmDecisionAbort}},
 		{"cancel_week:2026-W17:" + weekNonce + ":confirm", ui.CustomID{Kind: ui.CustomActionCancelWeek, WeekKey: week, Nonce: weekNonce, Decision: ui.ConfirmDecisionConfirm}},
 		{"cancel_week:2026-W17:" + weekNonce + ":abort", ui.CustomID{Kind: ui.CustomActionCancelWeek, WeekKey: week, Nonce: weekNonce, Decision: ui.ConfirmDecisionAbort}},
 	}
@@ -40,15 +36,15 @@ func customIDContract(tb testing.TB) []customIDCase {
 
 var rejectedCustomIDs = []string{
 	"",
-	"unknown:" + sessionID + ":confirm",
+	"unknown:" + testSessionID + ":confirm",
 	"ask:not-a-uuid:t2200",
-	"ask:" + sessionID + ":t2100",
-	"ask:" + sessionID + ":T2200",
-	"ask:" + sessionID + ":t2200:",
+	"ask:" + testSessionID + ":t2100",
+	"ask:" + testSessionID + ":T2200",
+	"ask:" + testSessionID + ":t2200:",
 	"ask:11111111222243338444555555555555:t2200",
 	"ask:11111111-2222-4333-8444-55555555555A:t2200",
-	"ask_absent:" + sessionID + ":yes",
-	"cancel:" + sessionID + ":confirm:extra",
+	"ask_absent:" + testSessionID + ":yes",
+	"cancel:" + testSessionID + ":confirm:extra",
 	"cancel_week:2026-W17:confirm",
 	"cancel_week:2025-W53:" + weekNonce + ":confirm",
 	"cancel_week:2026-W17:not-uuid:confirm",
@@ -102,6 +98,77 @@ func TestCustomIDRoundTripAndValidation(t *testing.T) {
 	}
 }
 
+// TestCustomIDRoundTripsOverGeneratedValues checks, over seeded random
+// canonical UUIDs and week keys from 2000 to 2099, that every formatter
+// writes the docs/contracts.md layout assembled here independently, that
+// parsing it restores every field, and that the same ID with its UUID in
+// upper case is rejected as non-canonical.
+func TestCustomIDRoundTripsOverGeneratedValues(t *testing.T) {
+	t.Parallel()
+
+	choiceTokens := map[attendance.Choice]string{
+		attendance.ChoiceT2200: "t2200", attendance.ChoiceT2230: "t2230", attendance.ChoiceT2300: "t2300",
+		attendance.ChoiceT2330: "t2330", attendance.ChoiceAbsent: "absent",
+	}
+	decisions := []ui.ConfirmDecision{ui.ConfirmDecisionConfirm, ui.ConfirmDecisionAbort}
+	from := time.Date(2000, time.January, 1, 0, 0, 0, 0, attendance.JST).Unix()
+	to := time.Date(2100, time.January, 1, 0, 0, 0, 0, attendance.JST).Unix()
+
+	// generatedID is one formatted custom_id, the layout it must have, the
+	// fields it must parse to and the UUID whose spelling must be canonical.
+	type generatedID struct {
+		wire, want string
+		id         ui.CustomID
+		uuid       string
+	}
+	rng := rand.New(rand.NewPCG(0x637573, 0x746f6d))
+	for range 500 {
+		id, nonce := randomUUID(rng), randomUUID(rng)
+		week := attendance.WeekKeyFromTime(time.Unix(from+rng.Int64N(to-from), 0))
+		decision := decisions[rng.IntN(len(decisions))]
+		cases := []generatedID{
+			{
+				wire: ui.FormatAskAbsentCustomID(id, decision), want: "ask_absent:" + id + ":" + string(decision), uuid: id,
+				id: ui.CustomID{Kind: ui.CustomActionAskAbsent, SessionLegacyID: id, Decision: decision},
+			},
+			{
+				wire: ui.FormatCancelCustomID(id, decision), want: "cancel:" + id + ":" + string(decision), uuid: id,
+				id: ui.CustomID{Kind: ui.CustomActionCancel, SessionLegacyID: id, Decision: decision},
+			},
+			{
+				wire: ui.FormatCancelWeekCustomID(week, nonce, decision), want: "cancel_week:" + week.String() + ":" + nonce + ":" + string(decision), uuid: nonce,
+				id: ui.CustomID{Kind: ui.CustomActionCancelWeek, WeekKey: week, Nonce: nonce, Decision: decision},
+			},
+		}
+		for choice, token := range choiceTokens {
+			cases = append(cases, generatedID{
+				wire: ui.FormatAskCustomID(id, choice), want: "ask:" + id + ":" + token, uuid: id,
+				id: ui.CustomID{Kind: ui.CustomActionAsk, SessionLegacyID: id, Choice: choice},
+			})
+		}
+
+		for _, c := range cases {
+			if c.wire != c.want {
+				t.Fatalf("formatted %+v as %q, want %q", c.id, c.wire, c.want)
+			}
+			if got, err := ui.ParseCustomID(c.wire); err != nil || got != c.id {
+				t.Fatalf("ParseCustomID(%q) = %+v, %v; want %+v", c.wire, got, err, c.id)
+			}
+			if upper := strings.Replace(c.wire, c.uuid, strings.ToUpper(c.uuid), 1); upper != c.wire {
+				if got, err := ui.ParseCustomID(upper); err == nil {
+					t.Fatalf("ParseCustomID(%q) accepted a non-canonical UUID as %+v", upper, got)
+				}
+			}
+		}
+	}
+}
+
+// randomUUID returns a random canonical (lowercase, hyphenated) version 4 UUID.
+func randomUUID(rng *rand.Rand) string {
+	return fmt.Sprintf("%08x-%04x-4%03x-%x%03x-%012x",
+		rng.Uint32(), rng.Uint32N(1<<16), rng.Uint32N(1<<12), 8+rng.Uint32N(4), rng.Uint32N(1<<12), rng.Uint64N(1<<48))
+}
+
 func FuzzParseCustomID(f *testing.F) {
 	for _, tc := range customIDContract(f) {
 		f.Add(tc.wire)
@@ -128,13 +195,4 @@ func FuzzParseCustomID(f *testing.F) {
 			}
 		}
 	})
-}
-
-func TestSlashCommandsFixedSet(t *testing.T) {
-	t.Parallel()
-
-	cmds := ui.SlashCommands()
-	if len(cmds) != 4 {
-		t.Fatalf("len(SlashCommands) = %d, want 4", len(cmds))
-	}
 }

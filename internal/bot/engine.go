@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -9,16 +10,31 @@ import (
 	"momo-summit/internal/attendance"
 )
 
+// Errors for a write command that the engine did not run.
+var (
+	// errBusy reports that the command could not start within
+	// CommandEnqueueDeadline.
+	errBusy = errors.New("write engine busy")
+	// errRestarting reports that the engine stopped before running the command.
+	errRestarting = errors.New("write engine stopping")
+)
+
+// commandReply carries the result of a write command. err is errBusy or
+// errRestarting when the command never ran; any other error leaves its
+// outcome unknown.
 type commandReply struct {
-	outcome    attendance.CommandOutcome
-	restarting bool
-	busy       bool
-	err        error
+	outcome attendance.CommandOutcome
+	err     error
 }
+
+// writeCommand is one state change run on the engine's single write loop at
+// the snapshot time now. The engine passes its own store, so no caller can
+// write to the store outside that loop.
+type writeCommand func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error)
 
 type engineCommand struct {
 	deadline time.Time
-	exec     func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error)
+	exec     writeCommand
 	replyCh  chan commandReply
 }
 
@@ -79,10 +95,18 @@ func (e *engine) Health() (consecutiveFailures int64, lastSuccess time.Time) {
 	return e.consecutiveFailures.Load(), lastSuccess
 }
 
-// Enqueue submits a write command without blocking. Returns (replyCh, accepted, draining).
-func (e *engine) Enqueue(
-	exec func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error),
-) (<-chan commandReply, bool, bool) {
+// Submit runs cmd on the single write loop and waits up to
+// InteractionWaitTimeout for its outcome. errBusy and errRestarting mean cmd
+// never ran. Any other error, including a wait that timed out, means it may
+// have committed.
+func (e *engine) Submit(cmd writeCommand) (attendance.CommandOutcome, error) {
+	reply := waitCommandReply(e.enqueue(cmd), e.done, e.opts.InteractionWaitTimeout)
+	return reply.outcome, reply.err
+}
+
+// enqueue queues cmd without blocking. A command that cannot be queued is
+// answered at once on the returned channel.
+func (e *engine) enqueue(exec writeCommand) <-chan commandReply {
 	replyCh := make(chan commandReply, 1)
 	cmd := engineCommand{
 		deadline: e.opts.Clock().Add(e.opts.CommandEnqueueDeadline),
@@ -90,19 +114,46 @@ func (e *engine) Enqueue(
 		replyCh:  replyCh,
 	}
 
-	select {
-	case <-e.stopCh:
-		return nil, false, true
-	default:
+	// Check for a stop first: with free queue space, the select below could
+	// otherwise queue a command behind the drain.
+	if isClosed(e.stopCh) {
+		replyCh <- commandReply{err: errRestarting}
+		return replyCh
 	}
-
 	select {
 	case e.cmdCh <- cmd:
-		return replyCh, true, false
 	case <-e.stopCh:
-		return nil, false, true
+		replyCh <- commandReply{err: errRestarting}
 	default:
-		return nil, false, false
+		replyCh <- commandReply{err: errBusy}
+	}
+	return replyCh
+}
+
+// waitCommandReply waits for the reply to a queued command. A reply that
+// arrives together with engineDone or the timeout still wins, so a committed
+// result is never reported as lost.
+func waitCommandReply(replyCh <-chan commandReply, engineDone <-chan struct{}, waitTimeout time.Duration) commandReply {
+	timer := time.NewTimer(waitTimeout)
+	defer timer.Stop()
+
+	select {
+	case res := <-replyCh:
+		return res
+	case <-engineDone:
+		select {
+		case res := <-replyCh:
+			return res
+		default:
+			return commandReply{err: errRestarting}
+		}
+	case <-timer.C:
+		select {
+		case res := <-replyCh:
+			return res
+		default:
+			return commandReply{err: context.DeadlineExceeded}
+		}
 	}
 }
 
@@ -262,15 +313,15 @@ func (e *engine) confirmPending(ctx context.Context) error {
 
 func (e *engine) runSingleCommand(workCtx context.Context, cmd engineCommand) {
 	if isClosed(e.stopCh) {
-		sendNonBlocking(cmd.replyCh, commandReply{restarting: true})
+		sendNonBlocking(cmd.replyCh, commandReply{err: errRestarting})
 		return
 	}
 	now := e.snapshotNow()
 	if now.After(cmd.deadline) {
-		sendNonBlocking(cmd.replyCh, commandReply{busy: true})
+		sendNonBlocking(cmd.replyCh, commandReply{err: errBusy})
 		return
 	}
-	out, err := cmd.exec(workCtx, now)
+	out, err := cmd.exec(workCtx, e.store, now)
 	// Per docs/contracts.md: request scheduler wake-up BEFORE public message editing.
 	if err != nil || out.Kind == attendance.OutcomeAccepted {
 		e.Wake()
@@ -285,7 +336,7 @@ func (e *engine) drainQueuedCommands() {
 	for {
 		select {
 		case cmd := <-e.cmdCh:
-			sendNonBlocking(cmd.replyCh, commandReply{restarting: true})
+			sendNonBlocking(cmd.replyCh, commandReply{err: errRestarting})
 		default:
 			return
 		}
@@ -293,7 +344,7 @@ func (e *engine) drainQueuedCommands() {
 }
 
 func (e *engine) snapshotNow() time.Time {
-	return e.opts.Clock().In(attendance.JST).Truncate(time.Microsecond)
+	return attendance.Snapshot(e.opts.Clock())
 }
 
 func sendNonBlocking(ch chan<- commandReply, reply commandReply) {

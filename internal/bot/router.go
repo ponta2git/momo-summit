@@ -2,9 +2,9 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"runtime/metrics"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,24 +14,16 @@ import (
 	"momo-summit/internal/ui"
 )
 
-type runtimePhase int32
-
-const (
-	phaseStarting runtimePhase = iota
-	phaseReady
-	phaseDraining
-)
-
 type router struct {
 	reads  ReadStore
 	engine *engine
 	dc     DiscordClient
 	opts   Options
-	phase  *atomic.Int32
+	phase  *atomicPhase
 	log    *slog.Logger
 }
 
-func newRouter(reads ReadStore, eng *engine, dc DiscordClient, phase *atomic.Int32, opts Options) *router {
+func newRouter(reads ReadStore, eng *engine, dc DiscordClient, phase *atomicPhase, opts Options) *router {
 	return &router{
 		reads:  reads,
 		engine: eng,
@@ -84,7 +76,7 @@ func (r *router) acknowledge(workCtx context.Context, in discord.Interaction) in
 			respond = r.dc.EditReply // Close the private dialog by replacing its buttons.
 		}
 	case discord.InteractionKindCommand:
-		if runtimePhase(r.phase.Load()) == phaseReady {
+		if r.phase.Load() == phaseReady {
 			err = r.dc.DeferReplyEphemeral(ctx, in)
 			respond = r.dc.EditReply
 		} else {
@@ -102,7 +94,7 @@ func (r *router) acknowledge(workCtx context.Context, in discord.Interaction) in
 
 func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *discord.Message {
 	// Drain may have started while Discord was acknowledging the interaction.
-	if runtimePhase(r.phase.Load()) != phaseReady {
+	if r.phase.Load() != phaseReady {
 		return new(ui.TryAgainLaterMessage())
 	}
 	if reason := r.entryRejection(in); reason != "" {
@@ -127,8 +119,8 @@ func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *dis
 		case ui.CommandCancel:
 			return new(r.previewCancel(ctx, in))
 		case ui.CommandAsk:
-			return r.commandMessage(ctx, in, ui.CommandOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-				return r.engine.store.Ask(txCtx, now, r.opts.ChannelID)
+			return r.commandMessage(ctx, in, ui.CommandOutcomeMessage, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+				return store.Ask(ctx, now, r.opts.ChannelID)
 			})
 		case ui.CommandCancelWeek:
 			return new(r.previewCancelWeek(ctx, in))
@@ -155,8 +147,8 @@ func (r *router) handleButton(ctx context.Context, in discord.Interaction, actio
 			return new(r.previewAbsent(ctx, in, id))
 		}
 		answer := attendance.AnswerInput{SessionLegacyID: id, MessageID: in.MessageID, Actor: actor, Choice: action.Choice}
-		kind, errMsg := r.runCommand(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-			return r.engine.store.Answer(txCtx, now, answer)
+		kind, errMsg := r.runCommand(ctx, in, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+			return store.Answer(ctx, now, answer)
 		})
 		if errMsg != nil {
 			return errMsg
@@ -166,16 +158,16 @@ func (r *router) handleButton(ctx context.Context, in discord.Interaction, actio
 		}
 		return new(ui.CommandOutcomeMessage(kind))
 	case ui.CustomActionAskAbsent:
-		return r.commandMessage(ctx, in, ui.AbsentOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-			return r.engine.store.ConfirmAbsent(txCtx, now, attendance.ConfirmAbsentInput{SessionLegacyID: id, Actor: actor})
+		return r.commandMessage(ctx, in, ui.AbsentOutcomeMessage, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+			return store.ConfirmAbsent(ctx, now, attendance.ConfirmAbsentInput{SessionLegacyID: id, Actor: actor})
 		})
 	case ui.CustomActionCancel:
-		return r.commandMessage(ctx, in, ui.CancelOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-			return r.engine.store.ConfirmCancel(txCtx, now, attendance.ConfirmCancelInput{SessionLegacyID: id, Actor: actor})
+		return r.commandMessage(ctx, in, ui.CancelOutcomeMessage, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+			return store.ConfirmCancel(ctx, now, attendance.ConfirmCancelInput{SessionLegacyID: id, Actor: actor})
 		})
 	case ui.CustomActionCancelWeek:
-		return r.commandMessage(ctx, in, ui.CancelWeekOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-			return r.engine.store.ConfirmCancelWeek(txCtx, now, attendance.ConfirmCancelWeekInput{WeekKey: action.WeekKey, Actor: actor})
+		return r.commandMessage(ctx, in, ui.CancelWeekOutcomeMessage, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+			return store.ConfirmCancelWeek(ctx, now, attendance.ConfirmCancelWeekInput{WeekKey: action.WeekKey, Actor: actor})
 		})
 	default:
 		return new(r.rejection(ctx, in, ui.RejectInvalidButton))
@@ -239,37 +231,29 @@ func (r *router) previewCancelWeek(ctx context.Context, in discord.Interaction) 
 }
 
 func (r *router) commandMessage(ctx context.Context, in discord.Interaction, render func(attendance.OutcomeKind) discord.Message,
-	exec func(context.Context, time.Time) (attendance.CommandOutcome, error),
+	cmd writeCommand,
 ) *discord.Message {
-	kind, errMsg := r.runCommand(ctx, in, exec)
+	kind, errMsg := r.runCommand(ctx, in, cmd)
 	if errMsg != nil {
 		return errMsg
 	}
 	return new(render(kind))
 }
 
-func (r *router) runCommand(ctx context.Context, in discord.Interaction, exec func(context.Context, time.Time) (attendance.CommandOutcome, error)) (attendance.OutcomeKind, *discord.Message) {
-	result, queued, draining := r.engine.Enqueue(exec)
-	if draining {
+func (r *router) runCommand(ctx context.Context, in discord.Interaction, cmd writeCommand) (attendance.OutcomeKind, *discord.Message) {
+	out, err := r.engine.Submit(cmd)
+	switch {
+	case errors.Is(err, errRestarting):
 		return "", new(ui.TryAgainLaterMessage())
-	}
-	if !queued {
+	case errors.Is(err, errBusy):
 		return "", new(ui.BusyMessage())
-	}
-	reply := waitCommandReply(result, r.engine.Done(), r.opts.InteractionWaitTimeout)
-	if reply.busy {
-		return "", new(ui.BusyMessage())
-	}
-	if reply.restarting {
-		return "", new(ui.TryAgainLaterMessage())
-	}
-	if reply.err != nil {
-		r.log.WarnContext(ctx, "command outcome uncertain", slog.Any("interaction", in), slog.Any("error", reply.err))
+	case err != nil:
+		r.log.WarnContext(ctx, "command outcome uncertain", slog.Any("interaction", in), slog.Any("error", err))
 		return "", new(ui.UncertainOutcomeMessage())
 	}
 	memberNo, _ := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID))
-	r.log.InfoContext(ctx, "attendance command processed", slog.Int("member_no", memberNo), slog.String("outcome", string(reply.outcome.Kind)))
-	return reply.outcome.Kind, nil
+	r.log.InfoContext(ctx, "attendance command processed", slog.Int("member_no", memberNo), slog.String("outcome", string(out.Kind)))
+	return out.Kind, nil
 }
 
 func (r *router) entryRejection(in discord.Interaction) ui.RejectReason {
@@ -320,31 +304,4 @@ func (r *router) logHealth(ctx context.Context, in discord.Interaction) {
 		slog.Int("db_in_use", db.InUse),
 		slog.Int64("db_wait_count", db.WaitCount),
 	)
-}
-
-// waitCommandReply waits for an already-enqueued command result without
-// aborting prematurely on stopCh. When engineDone fires simultaneously with
-// replyCh, replyCh is drained non-blockingly so committed results are never lost.
-func waitCommandReply(replyCh <-chan commandReply, engineDone <-chan struct{}, waitTimeout time.Duration) commandReply {
-	timer := time.NewTimer(waitTimeout)
-	defer timer.Stop()
-
-	select {
-	case res := <-replyCh:
-		return res
-	case <-engineDone:
-		select {
-		case res := <-replyCh:
-			return res
-		default:
-			return commandReply{restarting: true}
-		}
-	case <-timer.C:
-		select {
-		case res := <-replyCh:
-			return res
-		default:
-			return commandReply{err: context.DeadlineExceeded}
-		}
-	}
 }

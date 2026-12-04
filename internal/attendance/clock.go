@@ -10,6 +10,13 @@ import (
 // JST is the fixed Asia/Tokyo timezone (UTC+9, DST not applicable per contract).
 var JST = time.FixedZone("Asia/Tokyo", 9*60*60)
 
+// Snapshot returns t as the single JST instant one operation decides with.
+// It is truncated to the microsecond precision of PostgreSQL timestamptz, so
+// a value written and read back compares equal to the one used in decisions.
+func Snapshot(t time.Time) time.Time {
+	return t.In(JST).Truncate(time.Microsecond)
+}
+
 // Date is a validated JST calendar date formatted as YYYY-MM-DD.
 // Passing it as text ($n::date) keeps SQL independent of DB session TimeZone.
 type Date struct {

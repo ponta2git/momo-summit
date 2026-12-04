@@ -13,6 +13,13 @@ import (
 	"momo-summit/internal/ui"
 )
 
+// Retry bounds for a failed public message edit. RendererMaxRetrySpan limits
+// how long one session keeps being retried.
+const (
+	renderRetryInitial = 2 * time.Second
+	renderRetryMax     = 3 * time.Minute
+)
+
 type renderer struct {
 	reads        ReadStore
 	dc           DiscordClient
@@ -121,7 +128,7 @@ func (r *renderer) flushOnce(ctx context.Context, draining bool) {
 		if de, ok := errors.AsType[*discord.Error](err); ok {
 			retryAfter = de.RetryAfter
 		}
-		retry.next = now.Add(JitteredBackoff(2*time.Second, 3*time.Minute, retry.attempt, retryAfter))
+		retry.next = now.Add(JitteredBackoff(renderRetryInitial, renderRetryMax, retry.attempt, retryAfter))
 		if retry.next.Sub(retry.firstFail) <= r.maxRetrySpan {
 			// An answer committed during PATCH shares this retry. renderOne
 			// always reloads the current state, including that answer.

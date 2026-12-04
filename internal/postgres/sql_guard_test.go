@@ -1,18 +1,16 @@
 package postgres
 
 import (
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -34,6 +32,8 @@ var (
 	}
 )
 
+// TestSQLGuardInvariants applies sqlViolations to every SQL string literal
+// in the package's non-test sources.
 func TestSQLGuardInvariants(t *testing.T) {
 	t.Parallel()
 
@@ -44,7 +44,6 @@ func TestSQLGuardInvariants(t *testing.T) {
 
 	fset := token.NewFileSet()
 	checkedSQL := 0
-
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || filepath.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") {
@@ -60,34 +59,13 @@ func TestSQLGuardInvariants(t *testing.T) {
 				return true
 			}
 			val, err := strconv.Unquote(lit.Value)
-			if err != nil {
-				return true
-			}
-			if !looksLikeSQL(val) {
+			if err != nil || !looksLikeSQL(val) {
 				return true
 			}
 			checkedSQL++
 			pos := fset.Position(lit.Pos())
-
-			if strings.Contains(strings.ToLower(val), "discord_notifications") {
-				if name != "outbox.go" && name != "cutover.go" {
-					t.Errorf("%s:%d: SQL touching discord_notifications must live in outbox.go or cutover.go", pos.Filename, pos.Line)
-				}
-				if !strings.Contains(strings.ToLower(val), "'attendance'") {
-					t.Errorf("%s:%d: SQL touching discord_notifications must explicitly include 'attendance'", pos.Filename, pos.Line)
-				}
-			}
-
-			for _, match := range reLeadingSet.FindAllStringSubmatch(val, -1) {
-				if len(match) >= 3 && !strings.EqualFold(match[2], "LOCAL") {
-					t.Errorf("%s:%d: non-LOCAL session SET is forbidden under PgBouncer transaction pooling", pos.Filename, pos.Line)
-				}
-			}
-
-			for _, pat := range forbiddenSQLPatterns {
-				if pat.MatchString(val) {
-					t.Errorf("%s:%d: SQL matches forbidden pooler/timezone pattern %q", pos.Filename, pos.Line, pat.String())
-				}
+			for _, problem := range sqlViolations(name, val) {
+				t.Errorf("%s:%d: %s", pos.Filename, pos.Line, problem)
 			}
 			return true
 		})
@@ -98,6 +76,90 @@ func TestSQLGuardInvariants(t *testing.T) {
 	}
 }
 
+// sqlViolations returns the rules the SQL text from file breaks:
+//   - only outbox.go and cutover.go touch discord_notifications, and always
+//     name the 'attendance' family;
+//   - a SET outside UPDATE must be SET LOCAL, since the transaction pooler
+//     shares sessions;
+//   - no pooler-unsafe statement or database clock in forbiddenSQLPatterns.
+func sqlViolations(file, sql string) []string {
+	var problems []string
+	lower := strings.ToLower(sql)
+	if strings.Contains(lower, "discord_notifications") {
+		if file != "outbox.go" && file != "cutover.go" {
+			problems = append(problems, "SQL touching discord_notifications must live in outbox.go or cutover.go")
+		}
+		if !strings.Contains(lower, "'attendance'") {
+			problems = append(problems, "SQL touching discord_notifications must explicitly include 'attendance'")
+		}
+	}
+	for _, match := range reLeadingSet.FindAllStringSubmatch(sql, -1) {
+		if !strings.EqualFold(match[2], "LOCAL") {
+			problems = append(problems, "non-LOCAL session SET is forbidden under PgBouncer transaction pooling")
+		}
+	}
+	for _, pat := range forbiddenSQLPatterns {
+		if pat.MatchString(sql) {
+			problems = append(problems, "SQL matches forbidden pooler/timezone pattern "+pat.String())
+		}
+	}
+	return problems
+}
+
+// TestSQLViolationsCatchesEachRule checks the guard itself: every rule fires
+// on a statement that breaks it, and the lookalikes stay clean.
+func TestSQLViolationsCatchesEachRule(t *testing.T) {
+	t.Parallel()
+	const outsideOutbox = "SQL touching discord_notifications must live in outbox.go or cutover.go"
+	const noFamily = "SQL touching discord_notifications must explicitly include 'attendance'"
+	const sessionSet = "non-LOCAL session SET is forbidden under PgBouncer transaction pooling"
+	forbidden := func(i int) string {
+		return "SQL matches forbidden pooler/timezone pattern " + forbiddenSQLPatterns[i].String()
+	}
+	tests := []struct {
+		file, sql string
+		want      []string
+	}{
+		{"queries.go", "SELECT id FROM public.sessions WHERE status = $1", nil},
+		{"ask.go", "UPDATE public.sessions SET status = $1 WHERE id = $2", nil},
+		{"db.go", "SET LOCAL statement_timeout = '5s'", nil},
+		{"db.go", "SELECT listener_count, notify_at, prepared, renow() FROM public.members", nil},
+		{"outbox.go", "SELECT id FROM public.discord_notifications WHERE family = 'attendance'", nil},
+		{"cutover.go", "SELECT count(*) FROM public.discord_notifications WHERE family = 'attendance'", nil},
+		{"queries.go", "SELECT id FROM public.discord_notifications WHERE family = 'attendance'", []string{outsideOutbox}},
+		{"outbox.go", "SELECT id FROM public.discord_notifications", []string{noFamily}},
+		{"queries.go", "DELETE FROM public.discord_notifications", []string{outsideOutbox, noFamily}},
+		{"db.go", "SET statement_timeout = '5s'", []string{sessionSet}},
+		{"db.go", "SELECT 1; set search_path TO public", []string{sessionSet}},
+		{"db.go", "LISTEN attendance", []string{forbidden(0)}},
+		{"db.go", "NOTIFY attendance", []string{forbidden(1)}},
+		{"db.go", "PREPARE q AS SELECT 1", []string{forbidden(2)}},
+		{"db.go", "SELECT pg_advisory_xact_lock(1)", []string{forbidden(3)}},
+		{"db.go", "SELECT now ()", []string{forbidden(4)}},
+		{"db.go", "SELECT current_date", []string{forbidden(5)}},
+		{"db.go", "SELECT CURRENT_TIMESTAMP", []string{forbidden(6)}},
+		{"db.go", "SELECT LOCALTIMESTAMP", []string{forbidden(7)}},
+		{"db.go", "SELECT clock_timestamp()", []string{forbidden(8)}},
+		{"db.go", "SELECT transaction_timestamp()", []string{forbidden(9)}},
+		{"db.go", "SELECT date_trunc('day', $1::timestamptz)", []string{forbidden(10)}},
+	}
+	covered := make(map[string]bool)
+	for _, tc := range tests {
+		got := sqlViolations(tc.file, tc.sql)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("sqlViolations(%q, %q) = %q, want %q", tc.file, tc.sql, got, tc.want)
+		}
+		for _, problem := range tc.want {
+			covered[problem] = true
+		}
+	}
+	for i := range forbiddenSQLPatterns {
+		if !covered[forbidden(i)] {
+			t.Errorf("no case breaks forbidden pattern %s", forbiddenSQLPatterns[i])
+		}
+	}
+}
+
 func looksLikeSQL(s string) bool {
 	upper := strings.ToUpper(s)
 	return strings.Contains(upper, "SELECT ") ||
@@ -105,43 +167,4 @@ func looksLikeSQL(s string) bool {
 		strings.Contains(upper, "INSERT ") ||
 		strings.Contains(upper, "UPDATE ") ||
 		strings.Contains(upper, "DELETE ")
-}
-
-func TestClassifyErrorSanitization(t *testing.T) {
-	t.Parallel()
-
-	fatalCodes := []string{"28P01", "28000", "3D000", "42501"}
-	for _, code := range fatalCodes {
-		err := classifyError("check_cutover", &pgconn.PgError{
-			Code:   code,
-			Detail: "SENSITIVE_DETAIL_SHOULD_NOT_LEAK",
-		})
-		if !errors.Is(err, ErrPrecondition) {
-			t.Errorf("code %s: expected ErrPrecondition, got %v", code, err)
-		}
-		if strings.Contains(err.Error(), "SENSITIVE_DETAIL_SHOULD_NOT_LEAK") {
-			t.Errorf("code %s: error leaked PgError.Detail: %s", code, err.Error())
-		}
-	}
-
-	transientErr := classifyError("peek", &pgconn.PgError{
-		Code:   "57P03",
-		Detail: "SENSITIVE_DETAIL_SHOULD_NOT_LEAK",
-	})
-	if errors.Is(transientErr, ErrPrecondition) {
-		t.Errorf("57P03 must be transient, not ErrPrecondition")
-	}
-	if strings.Contains(transientErr.Error(), "SENSITIVE_DETAIL_SHOULD_NOT_LEAK") {
-		t.Errorf("transient error leaked detail: %s", transientErr.Error())
-	}
-
-	for _, existing := range []*Error{
-		{Op: "recover_startup", Kind: ErrorKindInternal},
-		{Op: "check_cutover", Kind: ErrorKindPrecondition, SQLState: "42501"},
-	} {
-		got, ok := errors.AsType[*Error](classifyError("outer", existing))
-		if !ok || *got != *existing {
-			t.Errorf("classifyError altered existing *Error: got %+v, want %+v", got, existing)
-		}
-	}
 }

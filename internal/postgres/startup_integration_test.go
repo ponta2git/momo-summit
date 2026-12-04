@@ -3,18 +3,23 @@ package postgres
 import (
 	"database/sql"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"momo-summit/internal/attendance"
+	"momo-summit/internal/fieldtest"
 )
 
+// memberRow is a stored member's identity and name. Its fields are exported
+// so fieldtest compares them one by one.
 type memberRow struct {
-	id, legacyID, displayName string
-	createdAt                 time.Time
+	ID, LegacyID, DisplayName string
+	CreatedAt                 time.Time
 }
 
+// loadMembers returns every stored member by user ID.
 func loadMembers(t *testing.T, db *sql.DB) map[string]memberRow {
 	t.Helper()
 	rows, err := db.QueryContext(t.Context(),
@@ -27,7 +32,7 @@ func loadMembers(t *testing.T, db *sql.DB) map[string]memberRow {
 	for rows.Next() {
 		var userID string
 		var m memberRow
-		if err := rows.Scan(&userID, &m.id, &m.legacyID, &m.displayName, &m.createdAt); err != nil {
+		if err := rows.Scan(&userID, &m.ID, &m.LegacyID, &m.DisplayName, &m.CreatedAt); err != nil {
 			t.Fatalf("scan member: %v", err)
 		}
 		out[userID] = m
@@ -36,6 +41,18 @@ func loadMembers(t *testing.T, db *sql.DB) map[string]memberRow {
 		t.Fatalf("iterate members: %v", err)
 	}
 	return out
+}
+
+// assertMembers fails unless the stored members are exactly want, by user
+// ID and field by field.
+func assertMembers(t *testing.T, what string, got, want map[string]memberRow) {
+	t.Helper()
+	if gotIDs, wantIDs := slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)); !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("%s: user IDs = %v, want %v", what, gotIDs, wantIDs)
+	}
+	for userID, m := range want {
+		fieldtest.Assert(t, what+": member "+userID, got[userID], m)
+	}
 }
 
 func TestRecoverStartupSyncsMembersNonDestructively(t *testing.T) {
@@ -54,67 +71,33 @@ INSERT INTO public.members (id, legacy_id, user_id, display_name, created_at) VA
 
 	roster := testRoster()
 	got, err := store.RecoverStartup(t.Context(), roster, now)
-	if err != nil {
-		t.Fatalf("first RecoverStartup: %v", err)
-	}
-	if got.MembersAdded != 3 || got.MembersRenamed != 1 || got.RecoveredFailedCount != 0 {
-		t.Fatalf("first RecoverStartup = %+v, want 3 added, 1 renamed", got)
-	}
+	assertResult(t, "first RecoverStartup", got, err, attendance.StartupRecovery{MembersAdded: 3, MembersRenamed: 1})
 
+	// The configured member is renamed in place and the past member stays.
+	// New members get a fresh UUID that is also their legacy ID.
 	first := loadMembers(t, db)
-	if len(first) != 5 {
-		t.Fatalf("members = %d rows, want 5", len(first))
-	}
-	wantExisting := memberRow{id: "11111111-1111-4111-8111-111111111111", legacyID: "member-a", displayName: "メンバーA", createdAt: seededAt}
-	if m := first["323456789012345678"]; m.id != wantExisting.id || m.legacyID != wantExisting.legacyID ||
-		m.displayName != wantExisting.displayName || !m.createdAt.Equal(seededAt) {
-		t.Errorf("existing member = %+v, want %+v", m, wantExisting)
-	}
-	if m := first["923456789012345678"]; m.id != "99999999-9999-4999-8999-999999999999" ||
-		m.legacyID != "member-z" || m.displayName != "過去メンバー" {
-		t.Errorf("past member changed: %+v", m)
+	want := map[string]memberRow{
+		"323456789012345678": {ID: "11111111-1111-4111-8111-111111111111", LegacyID: "member-a", DisplayName: "メンバーA", CreatedAt: seededAt},
+		"923456789012345678": {ID: "99999999-9999-4999-8999-999999999999", LegacyID: "member-z", DisplayName: "過去メンバー", CreatedAt: seededAt},
 	}
 	for _, member := range roster.Members[1:] {
-		m, ok := first[string(member.UserID)]
-		if !ok {
-			t.Fatalf("member %d was not inserted", member.Index)
-		}
-		if m.legacyID != m.id || m.displayName != member.DisplayName || !m.createdAt.Equal(now) {
-			t.Errorf("new member %d = %+v, want legacy_id = id, name %q, created_at %v",
-				member.Index, m, member.DisplayName, now)
-		}
+		id := first[string(member.UserID)].ID
+		want[string(member.UserID)] = memberRow{ID: id, LegacyID: id, DisplayName: member.DisplayName, CreatedAt: now}
 	}
+	assertMembers(t, "after the first sync", first, want)
 
 	// A second sync only follows the renamed member.
 	roster.Members[2].DisplayName = "メンバーC改"
 	got, err = store.RecoverStartup(t.Context(), roster, now.Add(time.Hour))
-	if err != nil {
-		t.Fatalf("second RecoverStartup: %v", err)
-	}
-	if got.MembersAdded != 0 || got.MembersRenamed != 1 {
-		t.Fatalf("second RecoverStartup = %+v, want 0 added, 1 renamed", got)
-	}
-	second := loadMembers(t, db)
-	if len(second) != len(first) {
-		t.Fatalf("members = %d rows after second sync, want %d", len(second), len(first))
-	}
-	for userID, before := range first {
-		after := second[userID]
-		if after.id != before.id || after.legacyID != before.legacyID || !after.createdAt.Equal(before.createdAt) {
-			t.Errorf("member identity changed for %s: %+v -> %+v", userID, before, after)
-		}
-	}
-	if name := second["523456789012345678"].displayName; name != "メンバーC改" {
-		t.Errorf("renamed member display_name = %q", name)
-	}
+	assertResult(t, "second RecoverStartup", got, err, attendance.StartupRecovery{MembersRenamed: 1})
+	renamed := want[string(roster.Members[2].UserID)]
+	renamed.DisplayName = "メンバーC改"
+	want[string(roster.Members[2].UserID)] = renamed
+	assertMembers(t, "after the second sync", loadMembers(t, db), want)
 
 	got, err = store.RecoverStartup(t.Context(), roster, now.Add(2*time.Hour))
-	if err != nil {
-		t.Fatalf("third RecoverStartup: %v", err)
-	}
-	if got.MembersAdded != 0 || got.MembersRenamed != 0 {
-		t.Fatalf("unchanged RecoverStartup = %+v, want no member changes", got)
-	}
+	assertResult(t, "unchanged RecoverStartup", got, err, attendance.StartupRecovery{})
+	assertMembers(t, "after the unchanged sync", loadMembers(t, db), want)
 }
 
 func TestRecoverStartupRequeuesRecentFailedAttendanceNotifications(t *testing.T) {
@@ -142,12 +125,7 @@ func TestRecoverStartupRequeuesRecentFailedAttendanceNotifications(t *testing.T)
 	before := snapshotNotifications(t, db)
 
 	got, err := store.RecoverStartup(t.Context(), testRoster(), now)
-	if err != nil {
-		t.Fatalf("RecoverStartup: %v", err)
-	}
-	if got.RecoveredFailedCount != len(requeued) {
-		t.Fatalf("RecoveredFailedCount = %d, want %d", got.RecoveredFailedCount, len(requeued))
-	}
+	assertResult(t, "RecoverStartup", got, err, attendance.StartupRecovery{MembersAdded: 4, RecoveredFailedCount: len(requeued)})
 
 	after := snapshotNotifications(t, db)
 	for _, n := range untouched {
@@ -155,31 +133,28 @@ func TestRecoverStartupRequeuesRecentFailedAttendanceNotifications(t *testing.T)
 			t.Errorf("%s changed:\nbefore %s\nafter  %s", n.id, before[n.id], after[n.id])
 		}
 	}
+	// A requeued notification starts a fresh retry cycle now, keeping its
+	// payload and creation time.
+	type requeueState struct {
+		Status                              string
+		AttemptCount, RetryCycle            int
+		LastError                           sql.NullString
+		TerminalAt                          sql.NullTime
+		NextAttemptAt, UpdatedAt, CreatedAt time.Time
+		SamePayload                         bool
+	}
 	for _, n := range requeued {
-		var (
-			status                             string
-			samePayload                        bool
-			attemptCount, retryCycle           int
-			lastError                          sql.NullString
-			terminalAt                         sql.NullTime
-			nextAttemptAt, updatedAt, createAt time.Time
-		)
+		var got requeueState
 		err := db.QueryRowContext(t.Context(), `
 SELECT status, attempt_count, retry_cycle, last_error, terminal_at, next_attempt_at, updated_at, created_at,
        payload = $2::jsonb
   FROM public.discord_notifications WHERE id = $1`, n.id, testPayloadJSON).Scan(
-			&status, &attemptCount, &retryCycle, &lastError, &terminalAt, &nextAttemptAt, &updatedAt, &createAt, &samePayload)
-		if err != nil {
-			t.Fatalf("load %s: %v", n.id, err)
-		}
-		if status != "PENDING" || attemptCount != 0 || retryCycle != n.retryCycle+1 ||
-			lastError.Valid || terminalAt.Valid || !nextAttemptAt.Equal(now) || !updatedAt.Equal(now) {
-			t.Errorf("%s = status %s attempts %d cycle %d last_error %v terminal_at %v next %v updated %v; want PENDING 0 %d NULL NULL %v %v",
-				n.id, status, attemptCount, retryCycle, lastError, terminalAt, nextAttemptAt, updatedAt, n.retryCycle+1, now, now)
-		}
-		if !createAt.Equal(n.createdAt) || !samePayload {
-			t.Errorf("%s identity changed: created_at %v, payload kept %t", n.id, createAt, samePayload)
-		}
+			&got.Status, &got.AttemptCount, &got.RetryCycle, &got.LastError, &got.TerminalAt,
+			&got.NextAttemptAt, &got.UpdatedAt, &got.CreatedAt, &got.SamePayload)
+		assertResult(t, "requeued "+n.id, got, err, requeueState{
+			Status: "PENDING", RetryCycle: n.retryCycle + 1,
+			NextAttemptAt: now, UpdatedAt: now, CreatedAt: n.createdAt, SamePayload: true,
+		})
 	}
 }
 

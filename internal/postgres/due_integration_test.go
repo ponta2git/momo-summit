@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"database/sql"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -9,20 +10,46 @@ import (
 	"time"
 
 	"momo-summit/internal/attendance"
+	"momo-summit/internal/fieldtest"
 )
 
-func askingWithAnswers(t *testing.T, db *sql.DB, count int) string {
+// askingWithAnswers stores the roster and a manual ASKING session for
+// 2026-11-26, posted as testAskMessageID, in which the first count members
+// answered 22:00 at 21:29. It returns the session's ID and the view the store
+// must load for it.
+func askingWithAnswers(t *testing.T, db *sql.DB, count int) (string, attendance.SessionView) {
 	t.Helper()
 	at := nov2026(26, 21, 29)
-	id := insertSessionFixture(t, db, sessionFixture{
-		status: attendance.StatusAsking, date: "2026-11-26", askMessageID: testAskMessageID, createdAt: at,
-	})
+	fixture := sessionFixture{status: attendance.StatusAsking, date: "2026-11-26", askMessageID: testAskMessageID, createdAt: at}
+	id := insertSessionFixture(t, db, fixture)
 	roster := testRoster()
 	members := insertRosterMembers(t, db, roster)
+	view := attendance.SessionView{Session: fixture.loaded(t, id)}
 	for _, member := range roster.Members[:count] {
 		insertResponse(t, db, id, members[member.UserID], attendance.ChoiceT2200, at)
+		view.Responses = append(view.Responses, attendance.Response{MemberID: member.UserID, Choice: attendance.ChoiceT2200, AnsweredAt: at})
 	}
-	return id
+	return id, view
+}
+
+// loadView loads the view of the session id, which must exist.
+func loadView(t *testing.T, store *Store, id string) attendance.SessionView {
+	t.Helper()
+	view, found, err := store.LoadSessionView(t.Context(), attendance.SessionID(id))
+	if err != nil || !found {
+		t.Fatalf("LoadSessionView(%s) = found %t, %v", id, found, err)
+	}
+	return view
+}
+
+// heldEvents counts the recorded held events.
+func heldEvents(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM public.held_events").Scan(&n); err != nil {
+		t.Fatalf("count held events: %v", err)
+	}
+	return n
 }
 
 func TestDueEventLifecycle(t *testing.T) {
@@ -46,33 +73,28 @@ func TestDueEventLifecycle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store, db := newIntegrationStore(t)
-			id := askingWithAnswers(t, db, 4)
+			id, asking := askingWithAnswers(t, db, 4)
 			roster := testRoster()
 			checkDue := func(now time.Time, changed bool) {
 				t.Helper()
 				got, err := store.ProcessDue(t.Context(), now.UTC(), roster)
-				var want []attendance.SessionID
+				var want attendance.DueOutcome
 				if changed {
-					want = []attendance.SessionID{attendance.SessionID(id)}
+					want.DirtySessionIDs = []attendance.SessionID{attendance.SessionID(id)}
 				}
-				if err != nil || !slices.Equal(got.DirtySessionIDs, want) {
-					t.Fatalf("ProcessDue(%v) = %+v, %v; want dirty %v", now, got, err, want)
-				}
+				assertResult(t, fmt.Sprintf("ProcessDue(%v)", now), got, err, want)
 			}
+			decided := asking
+			decided.Session.Status, decided.Session.DecidedStartAt, decided.Session.ReminderAt = attendance.StatusDecided, &start, &reminder
+
 			checkDue(deadline.Add(-time.Microsecond), false)
 			checkDue(tc.decision, true)
 			checkDue(tc.decision, false)
 			completed := tc.decision
 			if !tc.completion.IsZero() {
-				view, ok, err := store.LoadSessionView(t.Context(), attendance.SessionID(id))
-				var events int
-				if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM public.held_events").Scan(&events); err != nil {
-					t.Fatal(err)
-				}
-				s := view.Session
-				if err != nil || !ok || s.Status != attendance.StatusDecided || s.ReminderSentAt != nil || events != 0 ||
-					s.ReminderAt == nil || !s.ReminderAt.Equal(reminder) || s.DecidedStartAt == nil || !s.DecidedStartAt.Equal(start) {
-					t.Fatalf("decision: %+v, events %d, %v", s, events, err)
+				fieldtest.Assert(t, "decided session", loadView(t, store, id), decided)
+				if n := heldEvents(t, db); n != 0 {
+					t.Fatalf("decision recorded %d held events, want none before the reminder", n)
 				}
 				// Even after restart, history comes from the frozen responses.
 				roster = attendance.Roster{}
@@ -81,16 +103,14 @@ func TestDueEventLifecycle(t *testing.T) {
 				checkDue(completed, true)
 			}
 			checkDue(completed, false)
-			view, ok, err := store.LoadSessionView(t.Context(), attendance.SessionID(id))
-			if err != nil || !ok || view.Session.Status != attendance.StatusCompleted || view.Session.ReminderSentAt == nil ||
-				!view.Session.ReminderSentAt.Equal(completed) || view.Session.CancelReason != attendance.CancelReasonNone {
-				t.Fatalf("completed session: %+v, %v", view.Session, err)
-			}
+			done := decided
+			done.Session.Status, done.Session.ReminderSentAt = attendance.StatusCompleted, &completed
+			fieldtest.Assert(t, "completed session", loadView(t, store, id), done)
 			var eventDate string
 			var eventStart, created time.Time
 			var sameID bool
 			var participants string
-			err = db.QueryRowContext(t.Context(), `
+			err := db.QueryRowContext(t.Context(), `
 SELECT e.held_date_iso::text, e.start_at, e.created_at, e.legacy_id = e.id::text,
        string_agg(m.user_id, ',' ORDER BY m.user_id)
  FROM public.held_events e JOIN public.held_event_participants p ON p.held_event_id=e.id
@@ -132,7 +152,7 @@ func TestDeadlineClosesOnlyUnsentAsk(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store, db := newIntegrationStore(t)
-			id := askingWithAnswers(t, db, 3)
+			id, asking := askingWithAnswers(t, db, 3)
 			const legacy = "11111111-2222-4333-8444-555555555555"
 			mustExec(t, db, "UPDATE public.sessions SET legacy_id=$1, source='legacy'", legacy)
 			row := tc.row
@@ -141,14 +161,11 @@ func TestDeadlineClosesOnlyUnsentAsk(t *testing.T) {
 			insertNotification(t, db, notificationFixture{id: id + ":ask", family: "attendance", status: "PENDING", createdAt: row.createdAt})
 			before := snapshotNotifications(t, db)
 			out, err := store.ProcessDue(t.Context(), now, testRoster())
-			if err != nil || !slices.Equal(out.DirtySessionIDs, []attendance.SessionID{attendance.SessionID(id)}) {
-				t.Fatalf("ProcessDue: %+v, %v", out, err)
-			}
-			view, ok, err := store.LoadSessionView(t.Context(), attendance.SessionID(id))
-			if err != nil || !ok || view.Session.Status != attendance.StatusCompleted || view.Session.CancelReason != attendance.CancelReasonDeadlineUnanswered ||
-				view.Session.ReminderAt != nil || view.Session.ReminderSentAt != nil || view.Session.DecidedStartAt != nil {
-				t.Fatalf("unanswered: %+v, %v", view.Session, err)
-			}
+			assertResult(t, "ProcessDue", out, err, attendance.DueOutcome{DirtySessionIDs: []attendance.SessionID{attendance.SessionID(id)}})
+			unanswered := asking
+			unanswered.Session.LegacyID, unanswered.Session.Source = legacy, attendance.SourceLegacy
+			unanswered.Session.Status, unanswered.Session.CancelReason = attendance.StatusCompleted, attendance.CancelReasonDeadlineUnanswered
+			fieldtest.Assert(t, "unanswered session", loadView(t, store, id), unanswered)
 			var eventCount, notices int
 			err = db.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM public.held_events), count(*) FROM public.discord_notifications
  WHERE family='attendance' AND dedupe_key=$1 AND status='PENDING'`, legacy+":cancelled").Scan(&eventCount, &notices)
@@ -177,7 +194,7 @@ func TestDeadlineClosesOnlyUnsentAsk(t *testing.T) {
 func TestDueRollsBackWithMandatoryNotice(t *testing.T) {
 	t.Parallel()
 	store, db := newIntegrationStore(t)
-	id := askingWithAnswers(t, db, 4)
+	id, asking := askingWithAnswers(t, db, 4)
 	now := nov2026(26, 21, 36)
 	insertNotification(t, db, notificationFixture{id: id + ":ask", family: "attendance", status: "FAILED", createdAt: now.Add(-time.Hour)})
 	before := snapshotNotifications(t, db)
@@ -185,24 +202,19 @@ func TestDueRollsBackWithMandatoryNotice(t *testing.T) {
 	if _, err := store.ProcessDue(t.Context(), now, testRoster()); err == nil {
 		t.Fatal("expected decision notice failure")
 	}
-	view, _, err := store.LoadSessionView(t.Context(), attendance.SessionID(id))
-	var events int
-	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM public.held_events").Scan(&events); err != nil {
-		t.Fatal(err)
-	}
-	if err != nil || view.Session.Status != attendance.StatusAsking || events != 0 || !maps.Equal(before, snapshotNotifications(t, db)) {
-		t.Fatalf("partial commit: %+v, events %d, %v", view.Session, events, err)
+	fieldtest.Assert(t, "session after the failed decision", loadView(t, store, id), asking)
+	if n := heldEvents(t, db); n != 0 || !maps.Equal(before, snapshotNotifications(t, db)) {
+		t.Fatalf("failed decision left %d held events or changed the outbox", n)
 	}
 	mustExec(t, db, "ALTER TABLE public.discord_notifications DROP CONSTRAINT test_block")
-	if out, err := store.ProcessDue(t.Context(), now, testRoster()); err != nil || len(out.DirtySessionIDs) != 1 {
-		t.Fatalf("retry = %+v, %v", out, err)
-	}
+	out, err := store.ProcessDue(t.Context(), now, testRoster())
+	assertResult(t, "retry", out, err, attendance.DueOutcome{DirtySessionIDs: []attendance.SessionID{attendance.SessionID(id)}})
 }
 
 func TestLastAnswerRacesTwoDeadlineTimers(t *testing.T) {
 	t.Parallel()
 	store, db := newIntegrationStore(t)
-	id := askingWithAnswers(t, db, 3)
+	id, asking := askingWithAnswers(t, db, 3)
 	roster := testRoster()
 	now := nov2026(26, 21, 30)
 	start := make(chan struct{})
@@ -215,7 +227,8 @@ func TestLastAnswerRacesTwoDeadlineTimers(t *testing.T) {
 		}()
 	}
 	close(start)
-	out, err := store.Answer(t.Context(), now.Add(-time.Microsecond), attendance.AnswerInput{
+	answeredAt := now.Add(-time.Microsecond)
+	out, err := store.Answer(t.Context(), answeredAt, attendance.AnswerInput{
 		SessionLegacyID: id, MessageID: testAskMessageID, Actor: roster.Members[3].UserID, Choice: attendance.ChoiceT2330,
 	})
 	if err != nil {
@@ -226,18 +239,19 @@ func TestLastAnswerRacesTwoDeadlineTimers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	view, _, err := store.LoadSessionView(t.Context(), attendance.SessionID(id))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Either the answer lands first and all four members decide 23:30, or
+	// a timer closes the session as unanswered and the answer is refused.
+	want := asking
 	if out.Kind == attendance.OutcomeAccepted {
-		startAt := nov2026(26, 23, 30)
-		if view.Session.Status != attendance.StatusDecided || view.Session.DecidedStartAt == nil || !view.Session.DecidedStartAt.Equal(startAt) || len(view.Responses) != 4 {
-			t.Fatalf("accepted answer missing from decision: %+v", view)
-		}
-	} else if out.Kind != attendance.OutcomeRejectedNotActive || view.Session.CancelReason != attendance.CancelReasonDeadlineUnanswered || len(view.Responses) != 3 {
-		t.Fatalf("unexpected late answer: %+v, session %+v", out, view)
+		fieldtest.Assert(t, "accepted last answer", out, outcome(attendance.OutcomeAccepted, attendance.SessionID(id)))
+		startAt, reminderAt := nov2026(26, 23, 30), nov2026(26, 23, 15)
+		want.Session.Status, want.Session.DecidedStartAt, want.Session.ReminderAt = attendance.StatusDecided, &startAt, &reminderAt
+		want.Responses = append(slices.Clone(asking.Responses), attendance.Response{MemberID: roster.Members[3].UserID, Choice: attendance.ChoiceT2330, AnsweredAt: answeredAt})
+	} else {
+		fieldtest.Assert(t, "refused last answer", out, outcome(attendance.OutcomeRejectedNotActive))
+		want.Session.Status, want.Session.CancelReason = attendance.StatusCompleted, attendance.CancelReasonDeadlineUnanswered
 	}
+	fieldtest.Assert(t, "session after the race", loadView(t, store, id), want)
 	if n := len(snapshotNotifications(t, db)); n != 1 {
 		t.Fatalf("two timers created %d notices", n)
 	}

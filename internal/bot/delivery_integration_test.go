@@ -1,7 +1,6 @@
 package bot
 
 import (
-	"context"
 	"database/sql"
 	"log/slog"
 	"net/http"
@@ -11,16 +10,6 @@ import (
 	"momo-summit/internal/attendance"
 	"momo-summit/internal/discord"
 )
-
-type failingPost struct {
-	fakeDiscord
-	err error
-}
-
-func (d *failingPost) SendChannelMessage(_ context.Context, msg discord.Message) (string, error) {
-	d.record("post", msg)
-	return "", d.err
-}
 
 func TestOutboxHeadFailureAndProgress(t *testing.T) {
 	t.Parallel()

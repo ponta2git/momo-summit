@@ -11,6 +11,7 @@ import (
 
 	"momo-summit/internal/attendance"
 	"momo-summit/internal/discord"
+	"momo-summit/internal/fieldtest"
 	"momo-summit/internal/postgres/pgtest"
 	"momo-summit/internal/ui"
 )
@@ -89,13 +90,9 @@ func TestFridayPostponementAcrossRestart(t *testing.T) {
 		t.Fatalf("recovered delivery order: %+v then %+v", cancelled, child)
 	}
 	parentEdit := awaitValue(t, dc.edits)
-	if parentEdit.messageID != parent.MessageID || !strings.Contains(parentEdit.Content, "土曜回の出欠確認を送ります") || len(parentEdit.Buttons) != 5 {
-		t.Fatalf("recovered parent edit: %+v", parentEdit)
-	}
-	for _, btn := range parentEdit.Buttons {
-		if !btn.Disabled {
-			t.Fatalf("Friday button still enabled: %+v", btn)
-		}
+	assertShowsStoredState(t, store, parentEdit, parent.SessionID)
+	if !strings.Contains(parentEdit.Content, "土曜回の出欠確認を送ります") {
+		t.Fatalf("recovered parent edit does not announce Saturday: %s", parentEdit.Content)
 	}
 	posts := sentPosts(dc)
 	mentions := discord.MentionUsers(testRoster().UserIDs()...)
@@ -104,9 +101,15 @@ func TestFridayPostponementAcrossRestart(t *testing.T) {
 		!strings.Contains(posts[2].Content, "2028-01-01(土)") || len(posts[2].Buttons) != 5 {
 		t.Fatalf("Friday cancellation and Saturday recruitment: %+v", posts)
 	}
-	active, err := store.LoadActiveSession(t.Context())
-	if err != nil || active == nil || active.ID != child.SessionID || active.WeekKey.String() != "2027-W52" || active.ChannelID != testChannelID {
-		t.Fatalf("Saturday session: %+v, %v", active, err)
+	// Saturday keeps Friday's ISO week, 2027-W52, though it falls in 2028.
+	saturday := attendance.DateFromTime(friday).AddDays(1)
+	fieldtest.Assert(t, "Saturday session", loadView(t, store, child.SessionID), attendance.SessionView{Session: attendance.Session{
+		ID: child.SessionID, LegacyID: string(child.SessionID), WeekKey: attendance.WeekKeyFromTime(friday), CandidateDate: saturday,
+		Source: attendance.SourcePostponed, ParentSessionID: parent.SessionID, PostponeCount: 1, Status: attendance.StatusAsking,
+		ChannelID: testChannelID, AskMessageID: child.MessageID, DeadlineAt: attendance.DeadlineOf(saturday),
+	}})
+	if week := attendance.WeekKeyFromTime(friday).String(); week != "2027-W52" {
+		t.Fatalf("Friday's week = %s, want 2027-W52", week)
 	}
 	for i, m := range testRoster().Members {
 		in := button(posts[2].Buttons[i].CustomID)
@@ -124,7 +127,6 @@ func TestFridayPostponementAcrossRestart(t *testing.T) {
 		b.engine.Wake()
 		awaitValue(t, writes.delivered)
 	}
-	saturday := attendance.DateFromTime(friday).AddDays(1)
 	advance(saturday.AtTime(21, 30))
 	advance(saturday.AtTime(23, 15))
 	posts = sentPosts(dc)
@@ -156,11 +158,23 @@ func TestFridayRecoveryRechecksWeeklyAfterClosingOlderSession(t *testing.T) {
 	writes := &observedDeliveryStore{Store: store, delivered: make(chan attendance.DeliveryConfirm, 2)}
 	startAttendanceBot(t, writes, store, dc, func() time.Time { return testNow })
 	cancelled, ask := awaitValue(t, writes.delivered), awaitValue(t, writes.delivered)
-	snap, err := store.LoadStatusSnapshot(ctx, attendance.WeekKeyFromTime(testNow))
-	if err != nil || cancelled.IsInitialAsk || !ask.IsInitialAsk || snap.ActiveSession == nil || snap.ActiveSession.Session.ID != ask.SessionID ||
-		snap.WeeklySchedule == nil || snap.WeeklySchedule.AutoSessionID != ask.SessionID {
-		t.Fatalf("Friday recovery: deliveries %+v, %+v, snapshot %+v, %v", cancelled, ask, snap, err)
+	if cancelled.IsInitialAsk || !ask.IsInitialAsk {
+		t.Fatalf("Friday recovery delivered %+v, then %+v; want Thursday's closure, then Friday's recruitment", cancelled, ask)
 	}
+	week, friday := attendance.WeekKeyFromTime(testNow), attendance.DateFromTime(testNow)
+	snap, err := store.LoadStatusSnapshot(ctx, week)
+	if err != nil {
+		t.Fatalf("LoadStatusSnapshot: %v", err)
+	}
+	fieldtest.Assert(t, "snapshot after Friday recovery", snap, attendance.StatusSnapshot{
+		Week:           week,
+		WeeklySchedule: &attendance.WeeklySchedule{WeekKey: week, AutoSessionID: ask.SessionID},
+		ActiveSession: &attendance.SessionView{Session: attendance.Session{
+			ID: ask.SessionID, LegacyID: string(ask.SessionID), WeekKey: week, CandidateDate: friday,
+			Source: attendance.SourceWeeklyAuto, Status: attendance.StatusAsking, ChannelID: testChannelID,
+			AskMessageID: ask.MessageID, DeadlineAt: attendance.DeadlineOf(friday),
+		}},
+	})
 }
 
 func TestCancelWeekWithActiveManualRecruitment(t *testing.T) {
@@ -186,10 +200,20 @@ func TestCancelWeekWithActiveManualRecruitment(t *testing.T) {
 	reply(command("ask"))
 	ask := awaitValue(t, writes.delivered)
 	open := command("cancel_week")
-	dialog := reply(open)
-	if !strings.Contains(dialog.Content, "2026-W48") || len(dialog.Buttons) != 2 {
-		t.Fatalf("weekly dialog: %+v", dialog)
+	weeklyDialog := func() discord.Message {
+		t.Helper()
+		dialog := reply(open)
+		if len(dialog.Buttons) != 2 {
+			t.Fatalf("weekly dialog: %+v", dialog)
+		}
+		// The nonce is random; the rest of the dialog is fixed by the week.
+		confirm, err := ui.ParseCustomID(dialog.Buttons[0].CustomID)
+		if want := ui.CancelWeekConfirmDialog(attendance.WeekKeyFromTime(thursday), confirm.Nonce); err != nil || !reflect.DeepEqual(dialog, want) || !strings.Contains(dialog.Content, "2026-W48") {
+			t.Fatalf("weekly dialog = %+v (%v), want %+v", dialog, err, want)
+		}
+		return dialog
 	}
+	dialog := weeklyDialog()
 	press := func(id string) discord.Message {
 		in := button(id)
 		in.MessageEphemeral, in.UserID = true, open.UserID
@@ -198,10 +222,7 @@ func TestCancelWeekWithActiveManualRecruitment(t *testing.T) {
 	if msg := press(dialog.Buttons[1].CustomID); !reflect.DeepEqual(msg, ui.ConfirmationAborted()) {
 		t.Fatalf("abort: %+v", msg)
 	}
-	dialog = reply(open)
-	if len(dialog.Buttons) != 2 {
-		t.Fatalf("expected another confirmation dialog: %+v", dialog)
-	}
+	dialog = weeklyDialog()
 	if msg := press(dialog.Buttons[0].CustomID); !reflect.DeepEqual(msg, ui.CancelWeekOutcomeMessage(attendance.OutcomeAccepted)) {
 		t.Fatalf("stop: %+v", msg)
 	}

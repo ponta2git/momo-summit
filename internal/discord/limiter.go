@@ -5,7 +5,11 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/disgoorg/disgo/gateway"
 )
+
+var _ gateway.IdentifyRateLimiter = (*IdentifyRateLimiter)(nil)
 
 // ErrIdentifyLimiterStopped is returned when Wait is interrupted by shutdown.
 var ErrIdentifyLimiterStopped = errors.New("identify rate limiter stopped")

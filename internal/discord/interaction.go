@@ -2,7 +2,6 @@ package discord
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	disgodiscord "github.com/disgoorg/disgo/discord"
@@ -37,11 +36,7 @@ func (c *Client) interactionEventHandler(ctx context.Context, onEvent EventHandl
 func (c *Client) toInteraction(ctx context.Context, raw disgodiscord.Interaction, receivedAt time.Time) (in Interaction, ok bool) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			logger := c.opts.Logger
-			if logger == nil {
-				logger = slog.Default()
-			}
-			logger.ErrorContext(ctx, "malformed discord interaction dropped")
+			c.opts.Logger.ErrorContext(ctx, "malformed discord interaction dropped")
 			in, ok = Interaction{}, false
 		}
 	}()

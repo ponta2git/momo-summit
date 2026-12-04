@@ -75,19 +75,9 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		problems = append(problems, Problem{Field: FieldDatabaseURL, Reason: ReasonInvalid})
 	}
 
-	rawTOML, ok := lookup(envSummitConfigTOML)
-	var doc rawTOMLConfig
-	if !ok || strings.TrimSpace(rawTOML) == "" {
-		problems = append(problems, Problem{Field: FieldSummitConfigTOML, Reason: ReasonMissing})
-	} else {
-		dec := toml.NewDecoder(strings.NewReader(rawTOML))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&doc); err != nil {
-			problems = append(problems, classifyTOMLError(err)...)
-		} else {
-			problems = append(problems, validateDocument(doc)...)
-		}
-	}
+	rawTOML, _ := lookup(envSummitConfigTOML)
+	doc, docProblems := decodeDocument(rawTOML)
+	problems = append(problems, docProblems...)
 
 	tuning := DefaultTuning()
 	if err := tuning.Validate(); err != nil {
@@ -137,6 +127,20 @@ func isValidPostgresURL(raw string) bool {
 	return u.Host != ""
 }
 
+// decodeDocument strictly decodes SUMMIT_CONFIG_TOML and validates its values.
+func decodeDocument(raw string) (rawTOMLConfig, []Problem) {
+	if strings.TrimSpace(raw) == "" {
+		return rawTOMLConfig{}, []Problem{{Field: FieldSummitConfigTOML, Reason: ReasonMissing}}
+	}
+	var doc rawTOMLConfig
+	dec := toml.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return rawTOMLConfig{}, classifyTOMLError(err)
+	}
+	return doc, validateDocument(doc)
+}
+
 // classifyTOMLError extracts only safe reason constants and 1-based line
 // numbers. StrictMissingError must be checked before DecodeError because
 // StrictMissingError unwraps to DecodeError.
@@ -170,16 +174,11 @@ func classifyTOMLError(err error) []Problem {
 func validateDocument(doc rawTOMLConfig) []Problem {
 	var problems []Problem
 
-	if doc.Discord.GuildID == "" {
-		problems = append(problems, Problem{Field: FieldDiscordGuildID, Reason: ReasonMissing})
-	} else if !isSnowflake(doc.Discord.GuildID) {
-		problems = append(problems, Problem{Field: FieldDiscordGuildID, Reason: ReasonNotSnowflake})
+	if reason, ok := checkSnowflake(doc.Discord.GuildID); !ok {
+		problems = append(problems, Problem{Field: FieldDiscordGuildID, Reason: reason})
 	}
-
-	if doc.Discord.ChannelID == "" {
-		problems = append(problems, Problem{Field: FieldDiscordChannelID, Reason: ReasonMissing})
-	} else if !isSnowflake(doc.Discord.ChannelID) {
-		problems = append(problems, Problem{Field: FieldDiscordChannelID, Reason: ReasonNotSnowflake})
+	if reason, ok := checkSnowflake(doc.Discord.ChannelID); !ok {
+		problems = append(problems, Problem{Field: FieldDiscordChannelID, Reason: reason})
 	}
 
 	if len(doc.Members) != requiredMemberCount {
@@ -188,15 +187,11 @@ func validateDocument(doc rawTOMLConfig) []Problem {
 
 	seen := make(map[string]struct{}, len(doc.Members))
 	for _, m := range doc.Members {
-		switch {
-		case m.UserID == "":
-			problems = append(problems, Problem{Field: FieldMemberUserID, Reason: ReasonMissing})
-		case !isSnowflake(m.UserID):
-			problems = append(problems, Problem{Field: FieldMemberUserID, Reason: ReasonNotSnowflake})
-		default:
-			if _, dup := seen[m.UserID]; dup {
-				problems = append(problems, Problem{Field: FieldMemberUserID, Reason: ReasonDuplicate})
-			}
+		if reason, ok := checkSnowflake(m.UserID); !ok {
+			problems = append(problems, Problem{Field: FieldMemberUserID, Reason: reason})
+		} else if _, dup := seen[m.UserID]; dup {
+			problems = append(problems, Problem{Field: FieldMemberUserID, Reason: ReasonDuplicate})
+		} else {
 			seen[m.UserID] = struct{}{}
 		}
 
@@ -210,6 +205,19 @@ func validateDocument(doc rawTOMLConfig) []Problem {
 	}
 
 	return problems
+}
+
+// checkSnowflake validates a required Discord ID and reports why it is
+// rejected when ok is false.
+func checkSnowflake(id string) (reason Reason, ok bool) {
+	switch {
+	case id == "":
+		return ReasonMissing, false
+	case !isSnowflake(id):
+		return ReasonNotSnowflake, false
+	default:
+		return "", true
+	}
 }
 
 func isSnowflake(s string) bool {

@@ -7,7 +7,7 @@
 - **本書が正本とするもの**: 設計原則、パッケージ責務と依存グラフ（DAG）、並行制御・共有 DB・Discord・起動/停止の不変条件、終了コード、設定分離とチューニングの制約条件、採用ライブラリの選定根拠と却下した代替案。
 - **他の正本へ委ねるもの**:
   - 業務仕様: [requirements.md](./requirements.md) / 外部契約: [contracts.md](./contracts.md) / 基盤条件: [infrastructure.md](./infrastructure.md) / テスト設計: [testing.md](./testing.md) / 開発手順: [development.md](./development.md) / 運用手順: [operations.md](./operations.md)
-  - 現行の型・関数・ファイル構成: [main.go](../main.go) および `internal/` のソースコード
+  - 現行の型・関数・ファイル構成: ルートの `main` パッケージ（[main.go](../main.go)・[startup.go](../startup.go)）および `internal/` のソースコード
   - チューニング既定値: [internal/config/tuning.go](../internal/config/tuning.go)
   - 依存ライブラリの版: [go.mod](../go.mod) / 静的検査規則: [.golangci.yml](../.golangci.yml)
 - **更新と改善の考え方**: パッケージ内部のファイル分割や非公開構造、既定値の微調整はソースコードを正とし、本書の不変条件と各正本契約を満たす限り、より単純で堅牢な設計へ自律的に改善してよい。パッケージ構成・依存方向・不変条件・終了コード・採用ライブラリ・主要なトレードオフ判断を見直すときは本書も同時に更新する。
@@ -58,7 +58,7 @@ attendance ──► (stdlib ONLY)
 - **静的検査による保護（[.golangci.yml](../.golangci.yml)）**:
   - `depguard` で上図の禁止 import（`attendance` の外部/内部 import 禁止、`postgres` から `discord`/`ui`/`bot`/`config` 禁止、`bot` から `postgres`/`config` 禁止等）を検査する。
   - `forbidigo` で `sql.(DB|Tx|Conn).Prepare(Context)`、`time.Local`、`time.LoadLocation`、および純粋/永続化層（`attendance`/`ui`/`postgres`）での `time.Now` を禁止する。
-- **テスト支援パッケージ**: 統合テスト用の一時 DB を用意する `internal/postgres/pgtest` は上表の 6 パッケージに数えず、`_test.go` からだけ import する（`depguard` で本番混入を防ぐ）。
+- **テスト支援パッケージ**: 統合テスト用の一時 DB を用意する `internal/postgres/pgtest` と、値をフィールドごとに比較して差分を名指しする `internal/fieldtest`（標準ライブラリのみ）は上表の 6 パッケージに数えず、`_test.go` からだけ import する（`depguard` で本番混入を防ぐ）。
 
 ---
 
@@ -182,7 +182,7 @@ Interaction の受付順・検証順は [contracts.md](./contracts.md#interactio
 
 - **2 系統独立 REST**: ack 用と通常用で独立した HTTP/REST クライアント（リダイレクト無効・再試行 0・既定メンション全拒否）を持つ。
 - **全経路での `AllowedMentions` 明示**: 送信・編集・応答・応答編集・follow-up の全経路で自動パース無効（`"parse":[]`）と固定 4 名照合済みの `AllowedMentions` を明示指定する（既定値任せにしない）。
-- **SDK ログとエラーの秘匿**: SDK 内部ロガーは `body`・Interaction token を含む `endpoint`・`*url.Error` を出し得るため、許可リストで安全キーのみを通すハンドラで WARN 以上に絞り、境界エラーも元エラー詳細を露出させない。
+- **SDK ログとエラーの秘匿**: SDK 内部ロガーは `body`・Interaction token を含む `endpoint`・`*url.Error` を出し得るため、許可リストの安全キーのうちスカラー値だけを通す（グループや任意値は入れ子の属性やエラー文を運び得るため落とす）ハンドラで WARN 以上に絞り、境界エラーも元エラー詳細を露出させない。
 
 ### 可観測性（`log/slog`）
 

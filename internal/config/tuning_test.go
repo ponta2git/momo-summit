@@ -7,6 +7,13 @@ import (
 	"momo-summit/internal/config"
 )
 
+func TestDefaultTuningValid(t *testing.T) {
+	t.Parallel()
+	if err := config.DefaultTuning().Validate(); err != nil {
+		t.Fatalf("DefaultTuning().Validate() failed: %v", err)
+	}
+}
+
 func TestTuningBudgetBoundaries(t *testing.T) {
 	t.Parallel()
 

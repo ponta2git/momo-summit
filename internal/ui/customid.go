@@ -9,6 +9,9 @@ import (
 	"momo-summit/internal/attendance"
 )
 
+// customIDSeparator separates the action and its fields in every custom_id.
+const customIDSeparator = ":"
+
 // CustomActionKind identifies the 4 button custom_id formats defined in docs/contracts.md.
 type CustomActionKind string
 
@@ -39,32 +42,32 @@ type CustomID struct {
 
 // FormatAskCustomID builds ask:<sessionId>:<t2200|t2230|t2300|t2330|absent>.
 func FormatAskCustomID(sessionLegacyID string, choice attendance.Choice) string {
-	return "ask:" + sessionLegacyID + ":" + strings.ToLower(string(choice))
+	return joinCustomID(CustomActionAsk, sessionLegacyID, strings.ToLower(string(choice)))
 }
 
 // FormatAskAbsentCustomID builds ask_absent:<sessionId>:<confirm|abort>.
 func FormatAskAbsentCustomID(sessionLegacyID string, decision ConfirmDecision) string {
-	return "ask_absent:" + sessionLegacyID + ":" + string(decision)
+	return joinCustomID(CustomActionAskAbsent, sessionLegacyID, string(decision))
 }
 
 // FormatCancelCustomID builds cancel:<sessionId>:<confirm|abort>.
 func FormatCancelCustomID(sessionLegacyID string, decision ConfirmDecision) string {
-	return "cancel:" + sessionLegacyID + ":" + string(decision)
+	return joinCustomID(CustomActionCancel, sessionLegacyID, string(decision))
 }
 
 // FormatCancelWeekCustomID builds cancel_week:<weekKey>:<nonce>:<confirm|abort>.
 func FormatCancelWeekCustomID(week attendance.WeekKey, nonce string, decision ConfirmDecision) string {
-	return "cancel_week:" + week.String() + ":" + nonce + ":" + string(decision)
+	return joinCustomID(CustomActionCancelWeek, week.String(), nonce, string(decision))
+}
+
+func joinCustomID(kind CustomActionKind, fields ...string) string {
+	return string(kind) + customIDSeparator + strings.Join(fields, customIDSeparator)
 }
 
 // ParseCustomID strictly parses the 4 button custom_id formats from docs/contracts.md.
 func ParseCustomID(raw string) (CustomID, error) {
-	parts := strings.Split(raw, ":")
-	if len(parts) < 3 {
-		return CustomID{}, errors.New("invalid custom_id")
-	}
-
-	switch CustomActionKind(parts[0]) {
+	parts := strings.Split(raw, customIDSeparator)
+	switch kind := CustomActionKind(parts[0]); kind {
 	case CustomActionAsk:
 		if len(parts) != 3 || !isCanonicalUUID(parts[1]) {
 			return CustomID{}, errors.New("invalid ask custom_id")
@@ -73,39 +76,17 @@ func ParseCustomID(raw string) (CustomID, error) {
 		if !ok {
 			return CustomID{}, errors.New("invalid ask choice")
 		}
-		return CustomID{
-			Kind:            CustomActionAsk,
-			SessionLegacyID: parts[1],
-			Choice:          choice,
-		}, nil
+		return CustomID{Kind: kind, SessionLegacyID: parts[1], Choice: choice}, nil
 
-	case CustomActionAskAbsent:
+	case CustomActionAskAbsent, CustomActionCancel:
 		if len(parts) != 3 || !isCanonicalUUID(parts[1]) {
-			return CustomID{}, errors.New("invalid ask_absent custom_id")
+			return CustomID{}, errors.New("invalid " + string(kind) + " custom_id")
 		}
 		decision, ok := parseConfirmDecision(parts[2])
 		if !ok {
-			return CustomID{}, errors.New("invalid ask_absent decision")
+			return CustomID{}, errors.New("invalid " + string(kind) + " decision")
 		}
-		return CustomID{
-			Kind:            CustomActionAskAbsent,
-			SessionLegacyID: parts[1],
-			Decision:        decision,
-		}, nil
-
-	case CustomActionCancel:
-		if len(parts) != 3 || !isCanonicalUUID(parts[1]) {
-			return CustomID{}, errors.New("invalid cancel custom_id")
-		}
-		decision, ok := parseConfirmDecision(parts[2])
-		if !ok {
-			return CustomID{}, errors.New("invalid cancel decision")
-		}
-		return CustomID{
-			Kind:            CustomActionCancel,
-			SessionLegacyID: parts[1],
-			Decision:        decision,
-		}, nil
+		return CustomID{Kind: kind, SessionLegacyID: parts[1], Decision: decision}, nil
 
 	case CustomActionCancelWeek:
 		if len(parts) != 4 || !isCanonicalUUID(parts[2]) {
@@ -119,12 +100,7 @@ func ParseCustomID(raw string) (CustomID, error) {
 		if !ok {
 			return CustomID{}, errors.New("invalid cancel_week decision")
 		}
-		return CustomID{
-			Kind:     CustomActionCancelWeek,
-			WeekKey:  week,
-			Nonce:    parts[2],
-			Decision: decision,
-		}, nil
+		return CustomID{Kind: kind, WeekKey: week, Nonce: parts[2], Decision: decision}, nil
 
 	default:
 		return CustomID{}, errors.New("unknown custom_id action")

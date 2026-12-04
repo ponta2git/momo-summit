@@ -73,6 +73,12 @@ linters:
         linters:
           - forbidigo
         text: 時刻は境界から注入して単一スナップショットを保つ
+      # 決定的シード PBT は固定シードの math/rand/v2 PCG で入力を作る（docs/testing.md）。
+      # 再現性のための擬似乱数であり、秘密の生成には使わない。
+      - path: _test\.go$
+        linters:
+          - gosec
+        text: G404
 
   settings:
     depguard:
@@ -145,13 +151,15 @@ linters:
             - pkg: momo-summit/internal/config
               desc: internal/bot は config を直接 import せず Options 経由で受ける
         test_support_only:
-          # pgtest は testing を import するため、本番コードから使うとバイナリに入る。
+          # テスト支援パッケージは testing を import するため、本番コードから使うとバイナリに入る。
           files:
             - $all
             - "!$test"
           deny:
             - pkg: momo-summit/internal/postgres/pgtest
               desc: 統合テスト用の pgtest は _test.go からだけ import する
+            - pkg: momo-summit/internal/fieldtest
+              desc: フィールド比較の fieldtest は _test.go からだけ import する
 
     forbidigo:
       forbid:
