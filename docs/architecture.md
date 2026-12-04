@@ -182,7 +182,7 @@ Interaction の受付順・検証順は [contracts.md](./contracts.md#interactio
 
 - **2 系統独立 REST**: ack 用と通常用で独立した HTTP/REST クライアント（リダイレクト無効・再試行 0・既定メンション全拒否）を持つ。
 - **全経路での `AllowedMentions` 明示**: 送信・編集・応答・応答編集・follow-up の全経路で自動パース無効（`"parse":[]`）と固定 4 名照合済みの `AllowedMentions` を明示指定する（既定値任せにしない）。
-- **SDK ログとエラーの秘匿**: SDK 内部ロガーは `body`・Interaction token を含む `endpoint`・`*url.Error` を出し得るため、許可リストで安全キーのみを通すハンドラで WARN 以上に絞り、境界エラーも元エラー詳細を露出させない。
+- **SDK ログとエラーの秘匿**: SDK 内部ロガーは `body`・Interaction token を含む `endpoint`・`*url.Error` を出し得るため、許可リストの安全キーのうちスカラー値だけを通す（グループや任意値は入れ子の属性やエラー文を運び得るため落とす）ハンドラで WARN 以上に絞り、境界エラーも元エラー詳細を露出させない。
 
 ### 可観測性（`log/slog`）
 
