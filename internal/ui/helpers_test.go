@@ -1,10 +1,13 @@
 package ui_test
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"momo-summit/internal/attendance"
+	"momo-summit/internal/discord"
 )
 
 const (
@@ -67,4 +70,22 @@ func answers(roster attendance.Roster, choices ...attendance.Choice) []attendanc
 		}
 	}
 	return out
+}
+
+// assertMessage fails unless got is exactly want: text, mentions, buttons
+// and nonce.
+func assertMessage(t *testing.T, got, want discord.Message) {
+	t.Helper()
+	if got.Content != want.Content {
+		t.Errorf("content =\n%s\nwant\n%s", got.Content, want.Content)
+	}
+	if !reflect.DeepEqual(got.Mentions, want.Mentions) {
+		t.Errorf("mentions = %+v, want %+v", got.Mentions, want.Mentions)
+	}
+	if !slices.Equal(got.Buttons, want.Buttons) {
+		t.Errorf("buttons = %+v, want %+v", got.Buttons, want.Buttons)
+	}
+	if got.Nonce != want.Nonce {
+		t.Errorf("nonce = %q, want %q", got.Nonce, want.Nonce)
+	}
 }

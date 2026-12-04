@@ -41,27 +41,17 @@ func TestRenderAskMessageMatchesRequirementsLayout(t *testing.T) {
 		"- メンバーC : 今回は欠席",
 		"- メンバーD : 未回答",
 	}, "\n")
-	if msg.Content != want {
-		t.Errorf("content =\n%s\nwant\n%s", msg.Content, want)
-	}
-	if !reflect.DeepEqual(msg.Mentions, discord.MentionUsers(roster.UserIDs()...)) {
-		t.Errorf("mentions = %+v, want the four members", msg.Mentions)
-	}
-	wantButtons := []discord.Button{
-		{CustomID: "ask:" + testSessionID + ":t2200", Label: "22:00", Style: discord.ButtonStyleSecondary},
-		{CustomID: "ask:" + testSessionID + ":t2230", Label: "22:30", Style: discord.ButtonStyleSecondary},
-		{CustomID: "ask:" + testSessionID + ":t2300", Label: "23:00", Style: discord.ButtonStyleSecondary},
-		{CustomID: "ask:" + testSessionID + ":t2330", Label: "23:30", Style: discord.ButtonStyleSecondary},
-		{CustomID: "ask:" + testSessionID + ":absent", Label: "今回は欠席", Style: discord.ButtonStyleDanger},
-	}
-	if !reflect.DeepEqual(msg.Buttons, wantButtons) {
-		t.Errorf("buttons = %+v, want %+v", msg.Buttons, wantButtons)
-	}
-	for _, b := range msg.Buttons {
-		if _, err := ui.ParseCustomID(b.CustomID); err != nil {
-			t.Errorf("button custom_id %q does not parse: %v", b.CustomID, err)
-		}
-	}
+	assertMessage(t, msg, discord.Message{
+		Content:  want,
+		Mentions: discord.MentionUsers(roster.UserIDs()...),
+		Buttons: []discord.Button{
+			{CustomID: "ask:" + testSessionID + ":t2200", Label: "22:00", Style: discord.ButtonStyleSecondary},
+			{CustomID: "ask:" + testSessionID + ":t2230", Label: "22:30", Style: discord.ButtonStyleSecondary},
+			{CustomID: "ask:" + testSessionID + ":t2300", Label: "23:00", Style: discord.ButtonStyleSecondary},
+			{CustomID: "ask:" + testSessionID + ":t2330", Label: "23:30", Style: discord.ButtonStyleSecondary},
+			{CustomID: "ask:" + testSessionID + ":absent", Label: "今回は欠席", Style: discord.ButtonStyleDanger},
+		},
+	})
 }
 
 func TestRenderAskMessageFooterAndButtons(t *testing.T) {
@@ -155,10 +145,8 @@ func TestRenderInitialAsk(t *testing.T) {
 	if !ok {
 		t.Fatal("RenderNotice rejected valid ask payload")
 	}
-	want := ui.RenderAskMessage(attendance.SessionView{Session: askingSession(t, "2026-11-27")}, roster)
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("RenderNotice(ask) =\n%+v\nwant\n%+v", got, want)
-	}
+	// The first post is the public message with nobody answered yet.
+	assertMessage(t, got, ui.RenderAskMessage(attendance.SessionView{Session: askingSession(t, "2026-11-27")}, roster))
 
 	for name, bad := range map[string]attendance.NoticePayload{
 		"missing date":             {Kind: attendance.NoticeKindAsk, SessionID: testSessionID},

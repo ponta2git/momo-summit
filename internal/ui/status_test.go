@@ -1,7 +1,6 @@
 package ui_test
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -115,13 +114,8 @@ func TestRenderStatus(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			msg := ui.RenderStatus(now.UTC(), tc.snap, roster)
-			if want := strings.Join(tc.want, "\n"); msg.Content != want {
-				t.Errorf("content =\n%s\nwant\n%s", msg.Content, want)
-			}
-			if !reflect.DeepEqual(msg.Mentions, discord.MentionNone()) || len(msg.Buttons) != 0 {
-				t.Errorf("status reply must have no mentions or buttons: %+v", msg)
-			}
+			// The reply is private plain text that pings nobody.
+			assertMessage(t, ui.RenderStatus(now.UTC(), tc.snap, roster), discord.Message{Content: strings.Join(tc.want, "\n")})
 		})
 	}
 }
