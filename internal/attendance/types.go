@@ -156,18 +156,6 @@ type WeeklySchedule struct {
 	DisabledBy    MemberID
 }
 
-// CheckCancelWeek is shared by the private preview and the locked confirmation.
-func (s *WeeklySchedule) CheckCancelWeek() OutcomeKind {
-	switch {
-	case s != nil && s.AutoSessionID != "":
-		return OutcomeRejectedConflict
-	case s != nil && s.DisabledAt != nil:
-		return OutcomeRejectedAlreadySet
-	default:
-		return OutcomeAccepted
-	}
-}
-
 // SessionView bundles a session and its responses for pure UI rendering.
 type SessionView struct {
 	Session   Session

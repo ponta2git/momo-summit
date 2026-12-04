@@ -75,14 +75,10 @@ UPDATE public.sessions
 // before locking outbox rows, then enqueue the parent's notice first for FIFO.
 func finishAsking(ctx context.Context, tx *sql.Tx, now time.Time, parent attendance.Session, notice attendance.NoticePayload) error {
 	var childID attendance.SessionID
-	var date attendance.Date
-	if parent.Status == attendance.StatusPostponed {
-		date = parent.CandidateDate.AddDays(1)
+	child, postponed := parent.PostponedChild()
+	if postponed {
 		var err error
-		childID, err = insertAskingSession(ctx, tx, now, attendance.Session{
-			WeekKey: parent.WeekKey, CandidateDate: date, Source: attendance.SourcePostponed,
-			ParentSessionID: parent.ID, PostponeCount: 1, ChannelID: parent.ChannelID,
-		})
+		childID, err = insertAskingSession(ctx, tx, now, child)
 		if err != nil {
 			return err
 		}
@@ -96,8 +92,8 @@ func finishAsking(ctx context.Context, tx *sql.Tx, now time.Time, parent attenda
 	if err := enqueueNotice(ctx, tx, now, notice); err != nil {
 		return err
 	}
-	if childID != "" {
-		return enqueueAsk(ctx, tx, now, childID, date)
+	if postponed {
+		return enqueueAsk(ctx, tx, now, childID, child.CandidateDate)
 	}
 	return nil
 }

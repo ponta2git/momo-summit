@@ -74,7 +74,6 @@ type NoticePayload struct {
 	CancelReason  CancelReason        `json:"cancel_reason,omitempty"`
 	ActorUserID   MemberID            `json:"actor_user_id,omitempty"`
 	Participants  []NoticeParticipant `json:"participants,omitempty"`
-	MentionAll    bool                `json:"mention_all,omitempty"`
 }
 
 // SessionLegacyID returns the external session ID used in dedupe keys and custom_ids.

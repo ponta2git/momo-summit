@@ -256,9 +256,41 @@ func TestSessionCheckAskingAndCancel(t *testing.T) {
 	}
 }
 
+func TestWeeklyScheduleCheckCancelWeek(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, time.November, 24, 20, 0, 0, 0, attendance.JST)
+	tests := []struct {
+		name     string
+		schedule *attendance.WeeklySchedule
+		want     attendance.OutcomeKind
+	}{
+		{"nil schedule", nil, attendance.OutcomeAccepted},
+		{"empty schedule", &attendance.WeeklySchedule{}, attendance.OutcomeAccepted},
+		{"already disabled", &attendance.WeeklySchedule{DisabledAt: &now}, attendance.OutcomeRejectedAlreadySet},
+		{"already created", &attendance.WeeklySchedule{AutoSessionID: "11111111-2222-4333-8444-555555555555"}, attendance.OutcomeRejectedConflict},
+		{"created takes precedence over disabled", &attendance.WeeklySchedule{AutoSessionID: "11111111-2222-4333-8444-555555555555", DisabledAt: &now}, attendance.OutcomeRejectedConflict},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.schedule.CheckCancelWeek(); got != tc.want {
+				t.Fatalf("CheckCancelWeek() = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSessionCloseAbsentAndCancel(t *testing.T) {
 	t.Parallel()
-	date, err := attendance.ParseDate("2026-11-28")
+	friday, err := attendance.ParseDate("2027-12-31") // Year boundary: 2027-W52 -> 2028-01-01
+	if err != nil {
+		t.Fatal(err)
+	}
+	saturday, err := attendance.ParseDate("2026-11-28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentWeek, err := attendance.ParseWeekKey("2027-W51") // Distinct from calendar week to verify inheritance.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,51 +298,80 @@ func TestSessionCloseAbsentAndCancel(t *testing.T) {
 		canonicalID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
 		migratedID  = "22222222-3333-4444-8555-666666666666"
 		actor       = attendance.MemberID("323456789012345678")
+		channelID   = "223456789012345678"
 	)
-	for _, legacyID := range []string{string(canonicalID), migratedID} {
-		wantLegacyField := ""
-		if legacyID != string(canonicalID) {
-			wantLegacyField = legacyID
-		}
-		for _, source := range []attendance.Source{
-			attendance.SourceManual,
-			attendance.SourceWeeklyAuto,
-			attendance.SourcePostponed,
-			attendance.SourceLegacy,
-		} {
-			s := attendance.Session{
-				ID: canonicalID, LegacyID: legacyID, CandidateDate: date,
-				Source: source, Status: attendance.StatusAsking,
-			}
+	for _, date := range []attendance.Date{friday, saturday} {
+		satCutoff := date.AddDays(1).AtTime(21, 30)
+		for _, now := range []time.Time{date.AtTime(15, 0), satCutoff.Add(-time.Microsecond), satCutoff} {
+			for _, legacyID := range []string{string(canonicalID), migratedID} {
+				wantLegacyField := ""
+				if legacyID != string(canonicalID) {
+					wantLegacyField = legacyID
+				}
+				for _, source := range []attendance.Source{
+					attendance.SourceManual,
+					attendance.SourceWeeklyAuto,
+					attendance.SourcePostponed,
+					attendance.SourceLegacy,
+				} {
+					s := attendance.Session{
+						ID: canonicalID, LegacyID: legacyID, WeekKey: parentWeek,
+						CandidateDate: date, Source: source, ChannelID: channelID,
+						Status: attendance.StatusAsking,
+					}
 
-			closed, notice := s.CloseAbsent(date.AtTime(15, 0))
-			wantAbsentReason := attendance.CancelReasonAbsent
-			if source == attendance.SourcePostponed {
-				wantAbsentReason = attendance.CancelReasonSaturdayCancelled
-			}
-			if closed.Status != attendance.StatusCompleted || closed.CancelReason != wantAbsentReason {
-				t.Fatalf("CloseAbsent(%s): session = (%s, %s), want (COMPLETED, %s)", source, closed.Status, closed.CancelReason, wantAbsentReason)
-			}
-			wantAbsentNotice := attendance.NoticePayload{
-				Kind:         attendance.NoticeKindCancelled,
-				SessionID:    canonicalID,
-				LegacyID:     wantLegacyField,
-				CancelReason: wantAbsentReason,
-			}
-			if notice.Kind != wantAbsentNotice.Kind || notice.SessionID != wantAbsentNotice.SessionID ||
-				notice.LegacyID != wantAbsentNotice.LegacyID || notice.CancelReason != wantAbsentNotice.CancelReason ||
-				notice.ActorUserID != "" || notice.CandidateDate != "" {
-				t.Fatalf("CloseAbsent(%s, legacy=%s): notice = %+v, want %+v", source, legacyID, notice, wantAbsentNotice)
-			}
+					closed, notice := s.CloseAbsent(now.UTC())
+					wantPostponed := source == attendance.SourceWeeklyAuto && date.Weekday() == time.Friday && now.Before(satCutoff)
+					wantStatus := attendance.StatusCompleted
+					wantKind := attendance.NoticeKindCancelled
+					if wantPostponed {
+						wantStatus, wantKind = attendance.StatusPostponed, attendance.NoticeKindPostponed
+					}
+					wantAbsentReason := attendance.CancelReasonAbsent
+					if source == attendance.SourcePostponed {
+						wantAbsentReason = attendance.CancelReasonSaturdayCancelled
+					}
+					if closed.Status != wantStatus || closed.CancelReason != wantAbsentReason {
+						t.Fatalf("CloseAbsent(%s,%s,%v): session = (%s, %s), want (%s, %s)", date, source, now, closed.Status, closed.CancelReason, wantStatus, wantAbsentReason)
+					}
+					wantAbsentNotice := attendance.NoticePayload{
+						Kind:         wantKind,
+						SessionID:    canonicalID,
+						LegacyID:     wantLegacyField,
+						CancelReason: wantAbsentReason,
+					}
+					if notice.Kind != wantAbsentNotice.Kind || notice.SessionID != wantAbsentNotice.SessionID ||
+						notice.LegacyID != wantAbsentNotice.LegacyID || notice.CancelReason != wantAbsentNotice.CancelReason ||
+						notice.ActorUserID != "" || notice.CandidateDate != "" {
+						t.Fatalf("CloseAbsent(%s,%s,legacy=%s): notice = %+v, want %+v", date, source, legacyID, notice, wantAbsentNotice)
+					}
+					child, hasChild := closed.PostponedChild()
+					if hasChild != wantPostponed {
+						t.Fatalf("PostponedChild(%s,%s,%v) = %t, want %t", date, source, now, hasChild, wantPostponed)
+					}
+					if hasChild {
+						wantChildDate := date.AddDays(1)
+						if child.WeekKey != parentWeek || child.CandidateDate != wantChildDate ||
+							child.Source != attendance.SourcePostponed || child.ParentSessionID != canonicalID ||
+							child.PostponeCount != attendance.MaxPostponeCount || child.ChannelID != channelID ||
+							child.Status != attendance.StatusAsking || !child.DeadlineAt.Equal(attendance.DeadlineOf(wantChildDate)) {
+							t.Fatalf("PostponedChild(%s) = %+v", date, child)
+						}
+					}
 
-			cancelled, cancelNotice := s.CloseCancel(actor)
-			if cancelled.Status != attendance.StatusCompleted || cancelled.CancelReason != attendance.CancelReasonManualCancelled {
-				t.Fatalf("CloseCancel(%s): session = (%s, %s)", source, cancelled.Status, cancelled.CancelReason)
-			}
-			if cancelNotice.Kind != attendance.NoticeKindManualCancelled || cancelNotice.SessionID != canonicalID ||
-				cancelNotice.LegacyID != wantLegacyField || cancelNotice.CandidateDate != date.String() ||
-				cancelNotice.ActorUserID != actor || cancelNotice.CancelReason != "" {
-				t.Fatalf("CloseCancel(%s, legacy=%s): notice = %+v", source, legacyID, cancelNotice)
+					cancelled, cancelNotice := s.CloseCancel(actor)
+					if cancelled.Status != attendance.StatusCompleted || cancelled.CancelReason != attendance.CancelReasonManualCancelled {
+						t.Fatalf("CloseCancel(%s): session = (%s, %s)", source, cancelled.Status, cancelled.CancelReason)
+					}
+					if _, hasChild := cancelled.PostponedChild(); hasChild {
+						t.Fatalf("CloseCancel(%s) must never produce a postponed child", source)
+					}
+					if cancelNotice.Kind != attendance.NoticeKindManualCancelled || cancelNotice.SessionID != canonicalID ||
+						cancelNotice.LegacyID != wantLegacyField || cancelNotice.CandidateDate != date.String() ||
+						cancelNotice.ActorUserID != actor || cancelNotice.CancelReason != "" {
+						t.Fatalf("CloseCancel(%s, legacy=%s): notice = %+v", source, legacyID, cancelNotice)
+					}
+				}
 			}
 		}
 	}
@@ -400,13 +461,16 @@ func TestSettleDueBoundaries(t *testing.T) {
 func TestSettleDueExhaustive(t *testing.T) {
 	t.Parallel()
 	roster := fourMembers()
-	date, err := attendance.ParseDate("2026-11-27")
+	friday, err := attendance.ParseDate("2026-11-27")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saturday, err := attendance.ParseDate("2026-11-28")
 	if err != nil {
 		t.Fatal(err)
 	}
 	const sessionID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
 	const legacyID = "22222222-3333-4444-8555-666666666666"
-	deadline := time.Date(2026, time.November, 27, 21, 30, 0, 0, attendance.JST)
 
 	statuses := []attendance.Status{"", attendance.StatusAsking, attendance.StatusDecided, attendance.StatusCompleted, attendance.StatusPostponed, attendance.StatusSkipped}
 	sources := []attendance.Source{attendance.SourceManual, attendance.SourceWeeklyAuto, attendance.SourcePostponed, attendance.SourceLegacy}
@@ -430,131 +494,137 @@ func TestSettleDueExhaustive(t *testing.T) {
 		answersOneAbsent
 	)
 
-	for _, status := range statuses {
-		for _, source := range sources {
-			for _, slot := range slots {
-				startAt := time.Date(2026, time.November, 27, slot.hour, slot.minute, 0, 0, attendance.JST)
-				remAt := time.Date(2026, time.November, 27, slot.remHour, slot.remMin, 0, 0, attendance.JST)
-				omitBoundary := time.Date(2026, time.November, 27, slot.omitHour, slot.omitMin, 0, 0, attendance.JST)
-				instants := []time.Time{
-					deadline.Add(-time.Microsecond),
-					deadline,
-					omitBoundary,
-					omitBoundary.Add(time.Microsecond),
-					remAt.Add(-time.Microsecond),
-					remAt,
-					startAt.Add(-time.Microsecond),
-					startAt,
-				}
-				for _, answerCase := range []int{answersAllTimed, answersMissingOne, answersOneAbsent} {
-					if status == attendance.StatusDecided && answerCase != answersAllTimed {
-						continue
+	for _, date := range []attendance.Date{friday, saturday} {
+		deadline := date.AtTime(21, 30)
+		nextDayCutoff := date.AddDays(1).AtTime(21, 30)
+		for _, status := range statuses {
+			for _, source := range sources {
+				for _, slot := range slots {
+					startAt := date.AtTime(slot.hour, slot.minute)
+					remAt := date.AtTime(slot.remHour, slot.remMin)
+					omitBoundary := date.AtTime(slot.omitHour, slot.omitMin)
+					instants := []time.Time{
+						deadline.Add(-time.Microsecond),
+						deadline,
+						omitBoundary,
+						omitBoundary.Add(time.Microsecond),
+						remAt.Add(-time.Microsecond),
+						remAt,
+						startAt.Add(-time.Microsecond),
+						startAt,
+						nextDayCutoff.Add(-time.Microsecond),
+						nextDayCutoff,
 					}
-					responses := []attendance.Response{
-						{MemberID: roster.Members[0].UserID, Choice: attendance.ChoiceT2200},
-						{MemberID: roster.Members[1].UserID, Choice: slot.choice},
-						{MemberID: roster.Members[2].UserID, Choice: attendance.ChoiceT2200},
-						{MemberID: roster.Members[3].UserID, Choice: attendance.ChoiceT2200},
-					}
-					switch answerCase {
-					case answersMissingOne:
-						responses = responses[:3]
-					case answersOneAbsent:
-						responses[2].Choice = attendance.ChoiceAbsent
-					}
-					for _, now := range instants {
-						s := attendance.Session{
-							ID: sessionID, LegacyID: legacyID, CandidateDate: date,
-							Source: source, Status: status, DeadlineAt: deadline,
-						}
-						if status == attendance.StatusDecided {
-							s.DecidedStartAt = new(startAt.UTC())
-							s.ReminderAt = new(remAt.UTC())
-						}
-						tr, ok := attendance.SessionView{Session: s, Responses: responses}.SettleDue(now.UTC(), roster)
-
-						// Independent oracle derived directly from docs/requirements.md.
-						var (
-							wantOK     bool
-							wantStatus attendance.Status
-							wantReason attendance.CancelReason
-							wantHeld   bool
-							wantNotice attendance.NoticeKind
-						)
-						switch status {
-						case attendance.StatusAsking:
-							if !now.Before(deadline) {
-								wantOK = true
-								switch {
-								case answerCase != answersAllTimed:
-									wantStatus = attendance.StatusCompleted
-									wantNotice = attendance.NoticeKindCancelled
-									wantReason = attendance.CancelReasonDeadlineUnanswered
-									if source == attendance.SourceWeeklyAuto {
-										wantStatus, wantNotice = attendance.StatusPostponed, attendance.NoticeKindPostponed
-									}
-									if source == attendance.SourcePostponed {
-										wantReason = attendance.CancelReasonSaturdayCancelled
-									}
-								case now.After(omitBoundary):
-									wantStatus = attendance.StatusCompleted
-									wantHeld = true
-									wantNotice = attendance.NoticeKindDecided
-								default:
-									wantStatus = attendance.StatusDecided
-									wantNotice = attendance.NoticeKindDecided
-								}
-							}
-						case attendance.StatusDecided:
-							if !now.Before(remAt) {
-								wantOK = true
-								wantStatus = attendance.StatusCompleted
-								wantHeld = true
-								if now.Before(startAt) {
-									wantNotice = attendance.NoticeKindReminder
-								}
-							}
-						case "", attendance.StatusCompleted, attendance.StatusPostponed, attendance.StatusSkipped:
-						}
-
-						if ok != wantOK {
-							t.Fatalf("status=%s source=%s slot=%s answers=%d now=%s: ok=%t want %t",
-								status, source, slot.choice, answerCase, now.Format(time.RFC3339Nano), ok, wantOK)
-						}
-						if !ok {
+					for _, answerCase := range []int{answersAllTimed, answersMissingOne, answersOneAbsent} {
+						if status == attendance.StatusDecided && answerCase != answersAllTimed {
 							continue
 						}
-						var gotNotice attendance.NoticeKind
-						if tr.Notice != nil {
-							gotNotice = tr.Notice.Kind
+						responses := []attendance.Response{
+							{MemberID: roster.Members[0].UserID, Choice: attendance.ChoiceT2200},
+							{MemberID: roster.Members[1].UserID, Choice: slot.choice},
+							{MemberID: roster.Members[2].UserID, Choice: attendance.ChoiceT2200},
+							{MemberID: roster.Members[3].UserID, Choice: attendance.ChoiceT2200},
 						}
-						if tr.Session.Status != wantStatus || tr.Session.CancelReason != wantReason ||
-							gotNotice != wantNotice || (len(tr.HeldParticipants) == 4) != wantHeld {
-							t.Fatalf("status=%s source=%s slot=%s answers=%d now=%s: got (%s,%s,%s,held=%d) want (%s,%s,%s,held=%t)",
-								status, source, slot.choice, answerCase, now.Format(time.RFC3339Nano),
-								tr.Session.Status, tr.Session.CancelReason, gotNotice, len(tr.HeldParticipants),
-								wantStatus, wantReason, wantNotice, wantHeld)
+						switch answerCase {
+						case answersMissingOne:
+							responses = responses[:3]
+						case answersOneAbsent:
+							responses[2].Choice = attendance.ChoiceAbsent
 						}
-						if tr.Notice != nil {
-							if tr.Notice.LegacyID != legacyID || tr.Notice.DedupeKey() != legacyID+":"+string(wantNotice) {
-								t.Fatalf("notice legacy key mismatch: %+v", tr.Notice)
+						for _, now := range instants {
+							s := attendance.Session{
+								ID: sessionID, LegacyID: legacyID, CandidateDate: date,
+								Source: source, Status: status, DeadlineAt: deadline,
 							}
-							if wantNotice == attendance.NoticeKindDecided && (tr.Notice.StartAt == nil || !tr.Notice.StartAt.Equal(startAt) || tr.Notice.StartAt.Location() != attendance.JST) {
-								t.Fatalf("decided notice start_at = %v, want %v in JST", tr.Notice.StartAt, startAt)
+							if status == attendance.StatusDecided {
+								s.DecidedStartAt = new(startAt.UTC())
+								s.ReminderAt = new(remAt.UTC())
 							}
-							if wantNotice == attendance.NoticeKindReminder {
-								if tr.Notice.StartAt == nil || !tr.Notice.StartAt.Equal(startAt) || tr.Notice.StartAt.Location() != attendance.JST {
-									t.Fatalf("reminder notice start_at = %v, want %v in JST", tr.Notice.StartAt, startAt)
+							tr, ok := attendance.SessionView{Session: s, Responses: responses}.SettleDue(now.UTC(), roster)
+
+							// Independent oracle derived directly from docs/requirements.md.
+							var (
+								wantOK     bool
+								wantStatus attendance.Status
+								wantReason attendance.CancelReason
+								wantHeld   bool
+								wantNotice attendance.NoticeKind
+							)
+							switch status {
+							case attendance.StatusAsking:
+								if !now.Before(deadline) {
+									wantOK = true
+									switch {
+									case answerCase != answersAllTimed:
+										wantStatus = attendance.StatusCompleted
+										wantNotice = attendance.NoticeKindCancelled
+										wantReason = attendance.CancelReasonDeadlineUnanswered
+										if source == attendance.SourceWeeklyAuto && date.Weekday() == time.Friday && now.Before(nextDayCutoff) {
+											wantStatus, wantNotice = attendance.StatusPostponed, attendance.NoticeKindPostponed
+										}
+										if source == attendance.SourcePostponed {
+											wantReason = attendance.CancelReasonSaturdayCancelled
+										}
+									case now.After(omitBoundary):
+										wantStatus = attendance.StatusCompleted
+										wantHeld = true
+										wantNotice = attendance.NoticeKindDecided
+									default:
+										wantStatus = attendance.StatusDecided
+										wantNotice = attendance.NoticeKindDecided
+									}
 								}
-								for _, p := range tr.Notice.Participants {
-									if p.Choice != "" {
-										t.Fatalf("reminder participant should omit choice: %+v", p)
+							case attendance.StatusDecided:
+								if !now.Before(remAt) {
+									wantOK = true
+									wantStatus = attendance.StatusCompleted
+									wantHeld = true
+									if now.Before(startAt) {
+										wantNotice = attendance.NoticeKindReminder
+									}
+								}
+							case "", attendance.StatusCompleted, attendance.StatusPostponed, attendance.StatusSkipped:
+							}
+
+							if ok != wantOK {
+								t.Fatalf("date=%s status=%s source=%s slot=%s answers=%d now=%s: ok=%t want %t",
+									date, status, source, slot.choice, answerCase, now.Format(time.RFC3339Nano), ok, wantOK)
+							}
+							if !ok {
+								continue
+							}
+							var gotNotice attendance.NoticeKind
+							if tr.Notice != nil {
+								gotNotice = tr.Notice.Kind
+							}
+							if tr.Session.Status != wantStatus || tr.Session.CancelReason != wantReason ||
+								gotNotice != wantNotice || (len(tr.HeldParticipants) == 4) != wantHeld {
+								t.Fatalf("date=%s status=%s source=%s slot=%s answers=%d now=%s: got (%s,%s,%s,held=%d) want (%s,%s,%s,held=%t)",
+									date, status, source, slot.choice, answerCase, now.Format(time.RFC3339Nano),
+									tr.Session.Status, tr.Session.CancelReason, gotNotice, len(tr.HeldParticipants),
+									wantStatus, wantReason, wantNotice, wantHeld)
+							}
+							if tr.Notice != nil {
+								if tr.Notice.LegacyID != legacyID || tr.Notice.DedupeKey() != legacyID+":"+string(wantNotice) {
+									t.Fatalf("notice legacy key mismatch: %+v", tr.Notice)
+								}
+								if wantNotice == attendance.NoticeKindDecided && (tr.Notice.StartAt == nil || !tr.Notice.StartAt.Equal(startAt) || tr.Notice.StartAt.Location() != attendance.JST) {
+									t.Fatalf("decided notice start_at = %v, want %v in JST", tr.Notice.StartAt, startAt)
+								}
+								if wantNotice == attendance.NoticeKindReminder {
+									if tr.Notice.StartAt == nil || !tr.Notice.StartAt.Equal(startAt) || tr.Notice.StartAt.Location() != attendance.JST {
+										t.Fatalf("reminder notice start_at = %v, want %v in JST", tr.Notice.StartAt, startAt)
+									}
+									for _, p := range tr.Notice.Participants {
+										if p.Choice != "" {
+											t.Fatalf("reminder participant should omit choice: %+v", p)
+										}
 									}
 								}
 							}
-						}
-						if wantHeld && (tr.Session.ReminderSentAt == nil || !tr.Session.ReminderSentAt.Equal(now) || tr.Session.ReminderSentAt.Location() != attendance.JST) {
-							t.Fatalf("reminder_sent_at = %v, want %v in JST", tr.Session.ReminderSentAt, now)
+							if wantHeld && (tr.Session.ReminderSentAt == nil || !tr.Session.ReminderSentAt.Equal(now) || tr.Session.ReminderSentAt.Location() != attendance.JST) {
+								t.Fatalf("reminder_sent_at = %v, want %v in JST", tr.Session.ReminderSentAt, now)
+							}
 						}
 					}
 				}

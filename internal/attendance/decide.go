@@ -87,6 +87,18 @@ func (s Session) CheckAnswer(now time.Time, messageID string) OutcomeKind {
 	}
 }
 
+// CheckCancelWeek is shared by the private preview and the locked confirmation.
+func (s *WeeklySchedule) CheckCancelWeek() OutcomeKind {
+	switch {
+	case s != nil && s.AutoSessionID != "":
+		return OutcomeRejectedConflict
+	case s != nil && s.DisabledAt != nil:
+		return OutcomeRejectedAlreadySet
+	default:
+		return OutcomeAccepted
+	}
+}
+
 // DueTransition is the atomic state change, optional HeldEvent participant
 // list, and optional outbox payload produced when a session timer is due.
 type DueTransition struct {
@@ -173,6 +185,26 @@ func (s Session) CloseCancel(actor MemberID) (Session, NoticePayload) {
 	p.CandidateDate = s.CandidateDate.String()
 	p.ActorUserID = actor
 	return s, p
+}
+
+// PostponedChild builds the Saturday recruitment spawned when a Friday weekly
+// auto session is postponed. It inherits the parent's week key rather than
+// recomputing it from Saturday's date.
+func (s Session) PostponedChild() (Session, bool) {
+	if s.Status != StatusPostponed {
+		return Session{}, false
+	}
+	date := s.CandidateDate.AddDays(1)
+	return Session{
+		WeekKey:         s.WeekKey,
+		CandidateDate:   date,
+		Source:          SourcePostponed,
+		ParentSessionID: s.ID,
+		PostponeCount:   MaxPostponeCount,
+		ChannelID:       s.ChannelID,
+		Status:          StatusAsking,
+		DeadlineAt:      DeadlineOf(date),
+	}, true
 }
 
 func (s Session) closeCancelled(now time.Time, reason CancelReason) (Session, NoticePayload) {
