@@ -1,6 +1,7 @@
 package ui_test
 
 import (
+	"slices"
 	"testing"
 
 	"momo-summit/internal/ui"
@@ -20,11 +21,19 @@ func TestParseCommand(t *testing.T) {
 	}
 }
 
+// TestSlashCommandsFixedSet pins the synced commands to the four that
+// docs/requirements.md lists, each with a description for Discord to show.
 func TestSlashCommandsFixedSet(t *testing.T) {
 	t.Parallel()
 
-	cmds := ui.SlashCommands()
-	if len(cmds) != 4 {
-		t.Fatalf("len(SlashCommands) = %d, want 4", len(cmds))
+	var names []string
+	for _, def := range ui.SlashCommands() {
+		names = append(names, def.Name)
+		if def.Description == "" {
+			t.Errorf("/%s has no description", def.Name)
+		}
+	}
+	if want := []string{"ask", "cancel", "cancel_week", "status"}; !slices.Equal(names, want) {
+		t.Fatalf("SlashCommands names = %q, want %q", names, want)
 	}
 }
