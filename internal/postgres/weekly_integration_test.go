@@ -32,6 +32,9 @@ func TestWeeklyAskWindowAndSameDayPriority(t *testing.T) {
 		t.Fatalf("early manual: %+v, %v", out, err)
 	}
 	ensure(friday, attendance.WeeklyAskSkippedOccupied)
+	if sched, err := store.LoadWeeklySchedule(ctx, attendance.WeekKeyFromTime(friday)); err != nil || sched != nil {
+		t.Fatalf("occupied skip leaked weekly schedule row: %+v, %v", sched, err)
+	}
 	manual, err := store.LoadActiveSession(ctx)
 	if err != nil || manual == nil || manual.Source != attendance.SourceManual {
 		t.Fatalf("manual slot: %+v, %v", manual, err)
@@ -41,6 +44,9 @@ func TestWeeklyAskWindowAndSameDayPriority(t *testing.T) {
 		t.Fatalf("cancel manual: %+v, %v", out, err)
 	}
 	ensure(friday, attendance.WeeklyAskSkippedOccupied)
+	if sched, err := store.LoadWeeklySchedule(ctx, attendance.WeekKeyFromTime(friday)); err != nil || sched != nil {
+		t.Fatalf("post-cancel skip leaked weekly schedule row: %+v, %v", sched, err)
+	}
 	next := friday.AddDate(0, 0, 7)
 	next = attendance.DeadlineOf(attendance.DateFromTime(next)).Add(-time.Microsecond)
 	id := ensure(next, attendance.WeeklyAskCreated)
@@ -63,6 +69,9 @@ func TestWeeklyAskWindowAndSameDayPriority(t *testing.T) {
 	rejectStop()
 	if out, err := store.ConfirmCancel(ctx, next, attendance.ConfirmCancelInput{SessionLegacyID: string(id), Actor: actor}); err != nil || out.Kind != attendance.OutcomeAccepted {
 		t.Fatalf("cancel Friday auto: %+v, %v", out, err)
+	}
+	if active, err := store.LoadActiveSession(ctx); err != nil || active != nil {
+		t.Fatalf("/cancel on Friday auto must not postpone: %+v, %v", active, err)
 	}
 	rejectStop()
 	ensure(next, attendance.WeeklyAskSkippedAlreadyExists)
@@ -108,7 +117,8 @@ func TestWeeklyAskRacesManualOrStop(t *testing.T) {
 					t.Fatalf("auto won: %+v, %+v", cmd, snap)
 				}
 			case action == "ask":
-				if cmd.Kind != attendance.OutcomeAccepted || auto.out.Kind != attendance.WeeklyAskSkippedOccupied || snap.ActiveSession == nil || snap.ActiveSession.Session.Source != attendance.SourceManual {
+				if cmd.Kind != attendance.OutcomeAccepted || auto.out.Kind != attendance.WeeklyAskSkippedOccupied ||
+					snap.WeeklySchedule != nil || snap.ActiveSession == nil || snap.ActiveSession.Session.Source != attendance.SourceManual {
 					t.Fatalf("manual winner: %+v, %+v, %+v", cmd, auto, snap)
 				}
 			default:

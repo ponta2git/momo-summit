@@ -10,6 +10,7 @@ import (
 
 // lockWeek serializes the first decision even when there is no row to lock yet.
 // Both weekly operations take this lock before touching sessions or notices.
+// Callers that skip or reject return errRollbackTx so no empty row is committed.
 func lockWeek(ctx context.Context, tx *sql.Tx, now time.Time, week attendance.WeekKey) (*attendance.WeeklySchedule, error) {
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO public.weekly_ask_schedules (week_key, created_at, updated_at)
@@ -18,7 +19,14 @@ ON CONFLICT (week_key) DO NOTHING`, week.String(), now)
 	if err != nil {
 		return nil, err
 	}
-	return readWeeklySchedule(tx.QueryRowContext(ctx, queryWeeklyScheduleSQL+" FOR UPDATE", week.String()), week)
+	schedule, err := readWeeklySchedule(tx.QueryRowContext(ctx, queryWeeklyScheduleSQL+" FOR UPDATE", week.String()), week)
+	if err != nil {
+		return nil, err
+	}
+	if schedule == nil {
+		return nil, &Error{Op: "lock_week", Kind: ErrorKindInternal}
+	}
+	return schedule, nil
 }
 
 func (s *Store) ConfirmCancelWeek(ctx context.Context, now time.Time, in attendance.ConfirmCancelWeekInput) (attendance.CommandOutcome, error) {
@@ -32,7 +40,7 @@ func (s *Store) ConfirmCancelWeek(ctx context.Context, now time.Time, in attenda
 			return err
 		}
 		if out.Kind = schedule.CheckCancelWeek(); out.Kind != attendance.OutcomeAccepted {
-			return nil
+			return errRollbackTx
 		}
 		n, err := execRowsAffected(ctx, tx, `
 UPDATE public.weekly_ask_schedules
@@ -64,11 +72,11 @@ func (s *Store) EnsureWeeklyAsk(ctx context.Context, now time.Time, channelID st
 		}
 		if schedule.DisabledAt != nil {
 			out.Kind = attendance.WeeklyAskSkippedDisabled
-			return nil
+			return errRollbackTx
 		}
 		if schedule.AutoSessionID != "" {
 			out.Kind = attendance.WeeklyAskSkippedAlreadyExists
-			return nil
+			return errRollbackTx
 		}
 		date := attendance.DateFromTime(now)
 		id, err := insertAskingSession(ctx, tx, now, attendance.Session{
@@ -79,7 +87,7 @@ func (s *Store) EnsureWeeklyAsk(ctx context.Context, now time.Time, channelID st
 		}
 		if id == "" {
 			out.Kind = attendance.WeeklyAskSkippedOccupied
-			return nil
+			return errRollbackTx
 		}
 		n, err := execRowsAffected(ctx, tx, `
 UPDATE public.weekly_ask_schedules
