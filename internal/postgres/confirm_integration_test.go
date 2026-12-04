@@ -118,7 +118,7 @@ func TestConfirmationRollbackAndRetry(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			store, db := newIntegrationStore(t)
-			id := askingWithAnswers(t, db, 1)
+			id, asking := askingWithAnswers(t, db, 1)
 			now := nov2026(26, 21, 29)
 			actor := testRoster().Members[0].UserID
 			insertNotification(t, db, notificationFixture{id: id + ":ask", family: "attendance", status: "FAILED", createdAt: now})
@@ -129,15 +129,6 @@ func TestConfirmationRollbackAndRetry(t *testing.T) {
 				}
 				return store.ConfirmCancel(t.Context(), at, attendance.ConfirmCancelInput{SessionLegacyID: target, Actor: actor})
 			}
-			loadView := func() attendance.SessionView {
-				t.Helper()
-				view, found, err := store.LoadSessionView(t.Context(), attendance.SessionID(id))
-				if err != nil || !found {
-					t.Fatalf("LoadSessionView = found %t, %v", found, err)
-				}
-				return view
-			}
-			asking := loadView()
 			// A different, already closed session must never redirect to the active one.
 			old := insertSessionFixture(t, db, sessionFixture{status: attendance.StatusCompleted, date: "2026-11-25", createdAt: now.AddDate(0, 0, -1)})
 			out, err := confirm(now, old)
@@ -148,7 +139,7 @@ func TestConfirmationRollbackAndRetry(t *testing.T) {
 			if _, err := confirm(now, id); err == nil {
 				t.Fatal("expected mandatory notice failure")
 			}
-			fieldtest.Assert(t, "session after the failed confirmation", loadView(), asking)
+			fieldtest.Assert(t, "session after the failed confirmation", loadView(t, store, id), asking)
 			if !maps.Equal(before, snapshotNotifications(t, db)) {
 				t.Fatal("failed confirmation changed the outbox")
 			}
@@ -162,7 +153,7 @@ func TestConfirmationRollbackAndRetry(t *testing.T) {
 			if action == "cancel" {
 				closed.Session.CancelReason, closed.Responses, noticeReason = attendance.CancelReasonManualCancelled, asking.Responses, "session_cancelled"
 			}
-			fieldtest.Assert(t, "closed session", loadView(), closed)
+			fieldtest.Assert(t, "closed session", loadView(t, store, id), closed)
 			var retired string
 			err = db.QueryRowContext(t.Context(), "SELECT cancel_reason FROM public.discord_notifications WHERE id=$1 AND status='CANCELLED' AND terminal_at=$2", id+":ask", now).Scan(&retired)
 			if err != nil || retired != noticeReason {
@@ -184,7 +175,7 @@ func TestConfirmationRollbackAndRetry(t *testing.T) {
 func TestCancelRacesDeadline(t *testing.T) {
 	t.Parallel()
 	store, db := newIntegrationStore(t)
-	id := askingWithAnswers(t, db, 3)
+	id, _ := askingWithAnswers(t, db, 3)
 	deadline := nov2026(26, 21, 30)
 	timer := make(chan error, 1)
 	go func() {
