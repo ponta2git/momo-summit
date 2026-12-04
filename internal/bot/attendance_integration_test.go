@@ -15,6 +15,7 @@ import (
 
 	"momo-summit/internal/attendance"
 	"momo-summit/internal/discord"
+	"momo-summit/internal/fieldtest"
 	"momo-summit/internal/postgres"
 	"momo-summit/internal/postgres/pgtest"
 	"momo-summit/internal/ui"
@@ -103,6 +104,32 @@ func awaitValue[T any](t *testing.T, ch <-chan T) T {
 		t.Fatal("timed out waiting for bot")
 		var zero T
 		return zero
+	}
+}
+
+// loadView loads the view of the session id, which must exist.
+func loadView(t *testing.T, store *postgres.Store, id attendance.SessionID) attendance.SessionView {
+	t.Helper()
+	view, found, err := store.LoadSessionView(t.Context(), id)
+	if err != nil || !found {
+		t.Fatalf("LoadSessionView(%s) = found %t, %v", id, found, err)
+	}
+	return view
+}
+
+// assertShowsStoredState fails unless edit replaced the session's bound post
+// with exactly what the stored session renders to, and no button on it still
+// accepts answers.
+func assertShowsStoredState(t *testing.T, store *postgres.Store, edit publicEdit, id attendance.SessionID) {
+	t.Helper()
+	view := loadView(t, store, id)
+	if want := ui.RenderAskMessage(view, testRoster()); edit.messageID != view.Session.AskMessageID || !reflect.DeepEqual(edit.Message, want) {
+		t.Fatalf("public edit of %s = %+v, want %s = %+v", edit.messageID, edit.Message, view.Session.AskMessageID, want)
+	}
+	for _, button := range edit.Buttons {
+		if !button.Disabled {
+			t.Fatalf("closed post still accepts %s", button.Label)
+		}
 	}
 }
 
@@ -220,14 +247,7 @@ func TestManualAskThroughGateway(t *testing.T) {
 	for {
 		msg := awaitValue(t, dc.edits)
 		if strings.Contains(msg.Content, "✅ みんなの回答がそろいました。23:00 開始で確定です") {
-			if len(msg.Buttons) != 5 {
-				t.Fatalf("closed post has %d buttons", len(msg.Buttons))
-			}
-			for _, button := range msg.Buttons {
-				if !button.Disabled {
-					t.Fatalf("closed post still accepts %s", button.Label)
-				}
-			}
+			assertShowsStoredState(t, store, msg, view.Session.ID)
 			break
 		}
 	}
@@ -346,13 +366,17 @@ func TestConfirmationClosesPublicRecruitment(t *testing.T) {
 				t.Fatalf("missing %s for %+v", method, in)
 				return discord.Message{}
 			}
+			wantDialog := ui.CancelConfirmDialog(*session)
+			if tc.name == "absence" {
+				wantDialog = ui.AbsentConfirmDialog(*session)
+			}
 			dialog := func() discord.Message {
 				t.Helper()
 				msg := reply(open, privateRoute)
-				if !strings.Contains(msg.Content, "2026-11-27(金)") || len(msg.Buttons) != 2 ||
+				if !reflect.DeepEqual(msg, wantDialog) || !strings.Contains(msg.Content, "2026-11-27(金)") ||
 					msg.Buttons[0].CustomID != tc.confirmPrefix+session.LegacyID+":confirm" ||
 					msg.Buttons[1].CustomID != tc.confirmPrefix+session.LegacyID+":abort" {
-					t.Fatalf("wrong private dialog: %+v", msg)
+					t.Fatalf("private dialog = %+v, want %+v", msg, wantDialog)
 				}
 				return msg
 			}
@@ -361,13 +385,11 @@ func TestConfirmationClosesPublicRecruitment(t *testing.T) {
 				in.MessageEphemeral, in.UserID, in.MessageID = true, open.UserID, "987654321"
 				return reply(in, "EditReply")
 			}
+			asking := loadView(t, store, session.ID)
 			if msg := press(dialog().Buttons[1].CustomID); !reflect.DeepEqual(msg, ui.ConfirmationAborted()) {
 				t.Fatalf("abort: %+v", msg)
 			}
-			view, _, err := store.LoadSessionView(ctx, session.ID)
-			if err != nil || view.Session.Status != attendance.StatusAsking || len(view.Responses) != 0 {
-				t.Fatalf("abort changed recruitment: %+v, %v", view, err)
-			}
+			fieldtest.Assert(t, "recruitment after abort", loadView(t, store, session.ID), asking)
 
 			confirm := dialog().Buttons[0].CustomID
 			result := press(confirm)
@@ -379,13 +401,9 @@ func TestConfirmationClosesPublicRecruitment(t *testing.T) {
 				t.Fatalf("unexpected delivery: %+v", notice)
 			}
 			msg := awaitValue(t, dc.edits)
-			if !strings.HasSuffix(msg.Content, tc.footer) || len(msg.Buttons) != 5 {
-				t.Fatalf("public edit: %+v", msg)
-			}
-			for _, b := range msg.Buttons {
-				if !b.Disabled {
-					t.Fatalf("enabled button after closure: %+v", b)
-				}
+			assertShowsStoredState(t, store, msg, session.ID)
+			if !strings.HasSuffix(msg.Content, tc.footer) {
+				t.Fatalf("public edit ends %q, want %q", msg.Content, tc.footer)
 			}
 			if tc.name == "absence" && !strings.Contains(msg.Content, "メンバーA : 今回は欠席") {
 				t.Fatalf("missing response: %s", msg.Content)
