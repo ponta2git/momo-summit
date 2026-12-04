@@ -66,15 +66,16 @@ func TestWaitCommandReplyRescuesCommittedResultWhenEngineCloses(t *testing.T) {
 	replyCh := make(chan commandReply, 1)
 	engineDone := make(chan struct{})
 
-	replyCh <- commandReply{restarting: false}
+	committed := commandReply{outcome: attendance.CommandOutcome{Kind: attendance.OutcomeAccepted}}
+	replyCh <- committed
 	close(engineDone)
 
 	for range 100 {
 		res := waitCommandReply(replyCh, engineDone, time.Second)
-		if res.restarting || res.err != nil {
+		if res.err != nil || res.outcome.Kind != attendance.OutcomeAccepted {
 			t.Fatalf("lost committed reply when engineDone was closed: res=%+v", res)
 		}
-		replyCh <- commandReply{restarting: false}
+		replyCh <- committed
 	}
 }
 
@@ -170,7 +171,7 @@ func TestEngineBindsSentRecruitmentBeforeQueuedCancellation(t *testing.T) {
 			LoopBackoffMax:         10 * time.Millisecond,
 		})
 		e.pending = &attendance.DeliveryConfirm{NotificationID: "sent-ask", SessionID: testSessionID, MessageID: "1", IsInitialAsk: true}
-		reply, _, _ := e.Enqueue(func(context.Context, EngineStore, time.Time) (attendance.CommandOutcome, error) {
+		reply := e.enqueue(func(context.Context, EngineStore, time.Time) (attendance.CommandOutcome, error) {
 			if !bound {
 				return attendance.CommandOutcome{}, errors.New("cancel overtook the pending delivery confirmation")
 			}
@@ -186,6 +187,56 @@ func TestEngineBindsSentRecruitmentBeforeQueuedCancellation(t *testing.T) {
 			t.Fatalf("queued cancel = %+v (confirm attempts = %d)", res, attempts)
 		}
 	})
+}
+
+// TestEngineAnswersQueuedCommandsItDoesNotRun checks that a command waiting in
+// the queue past its deadline, or until the engine stops, is answered with the
+// error the router turns into a retry hint, and never runs.
+func TestEngineAnswersQueuedCommandsItDoesNotRun(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		queued time.Duration // how long the command waits before the loop starts
+		stop   bool          // whether the engine stops before taking the command
+		want   error
+	}{
+		{name: "deadline passed while queued", queued: 2 * time.Second, want: errBusy},
+		{name: "engine stopped while queued", stop: true, want: errRestarting},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				e := newEngine(&fakeEngineStore{}, &fakeDiscord{}, nil, Options{
+					Clock:                  time.Now,
+					Logger:                 slog.New(slog.DiscardHandler),
+					MaxSleep:               time.Hour,
+					CommandEnqueueDeadline: time.Second,
+					LoopBackoffInitial:     time.Second,
+					LoopBackoffMax:         time.Second,
+				})
+				ran := false
+				reply := e.enqueue(func(context.Context, EngineStore, time.Time) (attendance.CommandOutcome, error) {
+					ran = true
+					return attendance.CommandOutcome{Kind: attendance.OutcomeAccepted}, nil
+				})
+				time.Sleep(tc.queued)
+				if tc.stop {
+					close(e.stopCh)
+				}
+				go e.Run(t.Context(), nil)
+				res := <-reply
+				if !tc.stop {
+					close(e.stopCh)
+				}
+				<-e.Done()
+				if !errors.Is(res.err, tc.want) || ran {
+					t.Fatalf("reply = %+v, ran = %v; want %v without running", res, ran, tc.want)
+				}
+			})
+		})
+	}
 }
 
 func TestEngineDeliverFailureClassification(t *testing.T) {

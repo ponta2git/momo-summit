@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"runtime/metrics"
 	"time"
@@ -240,27 +241,19 @@ func (r *router) commandMessage(ctx context.Context, in discord.Interaction, ren
 }
 
 func (r *router) runCommand(ctx context.Context, in discord.Interaction, cmd writeCommand) (attendance.OutcomeKind, *discord.Message) {
-	result, queued, draining := r.engine.Enqueue(cmd)
-	if draining {
+	out, err := r.engine.Submit(cmd)
+	switch {
+	case errors.Is(err, errRestarting):
 		return "", new(ui.TryAgainLaterMessage())
-	}
-	if !queued {
+	case errors.Is(err, errBusy):
 		return "", new(ui.BusyMessage())
-	}
-	reply := waitCommandReply(result, r.engine.Done(), r.opts.InteractionWaitTimeout)
-	if reply.busy {
-		return "", new(ui.BusyMessage())
-	}
-	if reply.restarting {
-		return "", new(ui.TryAgainLaterMessage())
-	}
-	if reply.err != nil {
-		r.log.WarnContext(ctx, "command outcome uncertain", slog.Any("interaction", in), slog.Any("error", reply.err))
+	case err != nil:
+		r.log.WarnContext(ctx, "command outcome uncertain", slog.Any("interaction", in), slog.Any("error", err))
 		return "", new(ui.UncertainOutcomeMessage())
 	}
 	memberNo, _ := r.opts.Roster.MemberIndex(attendance.MemberID(in.UserID))
-	r.log.InfoContext(ctx, "attendance command processed", slog.Int("member_no", memberNo), slog.String("outcome", string(reply.outcome.Kind)))
-	return reply.outcome.Kind, nil
+	r.log.InfoContext(ctx, "attendance command processed", slog.Int("member_no", memberNo), slog.String("outcome", string(out.Kind)))
+	return out.Kind, nil
 }
 
 func (r *router) entryRejection(in discord.Interaction) ui.RejectReason {
@@ -311,31 +304,4 @@ func (r *router) logHealth(ctx context.Context, in discord.Interaction) {
 		slog.Int("db_in_use", db.InUse),
 		slog.Int64("db_wait_count", db.WaitCount),
 	)
-}
-
-// waitCommandReply waits for an already-enqueued command result without
-// aborting prematurely on stopCh. When engineDone fires simultaneously with
-// replyCh, replyCh is drained non-blockingly so committed results are never lost.
-func waitCommandReply(replyCh <-chan commandReply, engineDone <-chan struct{}, waitTimeout time.Duration) commandReply {
-	timer := time.NewTimer(waitTimeout)
-	defer timer.Stop()
-
-	select {
-	case res := <-replyCh:
-		return res
-	case <-engineDone:
-		select {
-		case res := <-replyCh:
-			return res
-		default:
-			return commandReply{restarting: true}
-		}
-	case <-timer.C:
-		select {
-		case res := <-replyCh:
-			return res
-		default:
-			return commandReply{err: context.DeadlineExceeded}
-		}
-	}
 }
