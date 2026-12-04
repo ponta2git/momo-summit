@@ -21,6 +21,16 @@ const (
 
 var testNow = time.Date(2026, time.November, 27, 10, 5, 0, 0, attendance.JST)
 
+// mustDate parses a YYYY-MM-DD literal that the test knows to be valid.
+func mustDate(t *testing.T, s string) attendance.Date {
+	t.Helper()
+	d, err := attendance.ParseDate(s)
+	if err != nil {
+		t.Fatalf("ParseDate(%q): %v", s, err)
+	}
+	return d
+}
+
 func testRoster() attendance.Roster {
 	return attendance.Roster{Members: []attendance.Member{
 		{UserID: "323456789012345678", DisplayName: "メンバーA", Index: 0},

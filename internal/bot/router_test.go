@@ -15,16 +15,30 @@ import (
 	"momo-summit/internal/ui"
 )
 
-func newTestRouter(phase runtimePhase, reads *fakeReads, dc *fakeDiscord) *router {
-	opts := Options{
-		GuildID:            testGuildID,
-		ChannelID:          testChannelID,
-		Roster:             testRoster(),
-		Logger:             slog.New(slog.DiscardHandler),
-		Clock:              testNow.UTC,
-		DiscordAckTimeout:  time.Second,
-		DiscordSendTimeout: time.Second,
+// routerOptions configures a router for the test guild, channel and roster at
+// testNow, with an engine queue of one command.
+func routerOptions() Options {
+	return Options{
+		GuildID:                testGuildID,
+		ChannelID:              testChannelID,
+		Roster:                 testRoster(),
+		Logger:                 slog.New(slog.DiscardHandler),
+		Clock:                  testNow.UTC,
+		CommandQueueCap:        1,
+		CommandEnqueueDeadline: time.Second,
+		InteractionWaitTimeout: 2 * time.Second,
+		DiscordAckTimeout:      time.Second,
+		DiscordSendTimeout:     time.Second,
+		LoopBackoffInitial:     time.Millisecond,
+		LoopBackoffMax:         time.Second,
+		MaxSleep:               time.Hour,
 	}
+}
+
+// newTestRouter returns a router in phase whose engine never runs, for
+// paths that must not reach the write store.
+func newTestRouter(phase runtimePhase, reads *fakeReads, dc *fakeDiscord) *router {
+	opts := routerOptions()
 	var p atomicPhase
 	p.Store(phase)
 	return newRouter(reads, newEngine(nil, dc, nil, opts), dc, &p, opts)
@@ -192,7 +206,7 @@ func TestRouterButtonsAckFirstAndRefuseWithoutDB(t *testing.T) {
 func TestConfirmationPreview(t *testing.T) {
 	t.Parallel()
 	const absent, cancel = ui.CustomActionAskAbsent, ui.CustomActionCancel
-	friday, _ := attendance.ParseDate("2026-11-27")
+	friday := mustDate(t, "2026-11-27")
 	asking := attendance.Session{
 		LegacyID: testSessionID, CandidateDate: friday, Status: attendance.StatusAsking,
 		DeadlineAt: testNow.Add(time.Hour), AskMessageID: "723456789012345678",
@@ -275,16 +289,13 @@ func TestCancelWeekPreview(t *testing.T) {
 				}
 				return
 			}
-			dialog := calls[1].msg
-			if !strings.Contains(dialog.Content, week.String()) || len(dialog.Buttons) != 2 {
-				t.Fatalf("unexpected weekly dialog: %+v", dialog)
+			// The nonce is random; the rest of the dialog is fixed by the week.
+			confirm, err := ui.ParseCustomID(calls[1].msg.Buttons[0].CustomID)
+			if err != nil {
+				t.Fatalf("dialog confirm custom_id: %v", err)
 			}
-			confirm, err := ui.ParseCustomID(dialog.Buttons[0].CustomID)
-			abort, abortErr := ui.ParseCustomID(dialog.Buttons[1].CustomID)
-			if err != nil || abortErr != nil || confirm.Kind != ui.CustomActionCancelWeek || abort.Kind != ui.CustomActionCancelWeek ||
-				confirm.WeekKey != week || abort.WeekKey != week || confirm.Nonce == "" || confirm.Nonce != abort.Nonce ||
-				confirm.Decision != ui.ConfirmDecisionConfirm || abort.Decision != ui.ConfirmDecisionAbort {
-				t.Fatalf("dialog custom IDs: confirm=(%+v, %v) abort=(%+v, %v)", confirm, err, abort, abortErr)
+			if want := ui.CancelWeekConfirmDialog(week, confirm.Nonce); !reflect.DeepEqual(calls[1].msg, want) {
+				t.Fatalf("dialog = %+v, want %+v", calls[1].msg, want)
 			}
 		})
 	}
@@ -394,7 +405,7 @@ func TestRouterStopsBeforeStatusReadWhenDrainStartsDuringAck(t *testing.T) {
 
 func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 	t.Parallel()
-	friday, _ := attendance.ParseDate("2026-11-27")
+	friday := mustDate(t, "2026-11-27")
 	week := attendance.WeekKeyFromTime(testNow)
 	snap := attendance.StatusSnapshot{
 		Week:           week,
@@ -428,11 +439,14 @@ func TestRouterStatusRepliesOnlyToCaller(t *testing.T) {
 			t.Errorf("status log leaked %q: %s", secret, logged)
 		}
 	}
+}
 
-	// A failed read is reported to the caller instead of a stale state.
-	reads = &fakeReads{err: errors.New("db down")}
-	dc = &fakeDiscord{}
-	r = newTestRouter(phaseReady, reads, dc)
+// TestRouterStatusReportsReadFailure checks that a failed read is reported to
+// the caller instead of a stale state.
+func TestRouterStatusReportsReadFailure(t *testing.T) {
+	t.Parallel()
+	dc := &fakeDiscord{}
+	r := newTestRouter(phaseReady, &fakeReads{err: errors.New("db down")}, dc)
 	r.HandleInteraction(t.Context(), command("status"))
 	assertCalls(t, dc,
 		dcCall{method: "DeferReplyEphemeral"},
@@ -581,21 +595,7 @@ func TestRouterMutationsAndReplies(t *testing.T) {
 			t.Parallel()
 			reads := &fakeReads{}
 			dc := &fakeDiscord{}
-			opts := Options{
-				GuildID:                testGuildID,
-				ChannelID:              testChannelID,
-				Roster:                 testRoster(),
-				Logger:                 slog.New(slog.DiscardHandler),
-				Clock:                  func() time.Time { return testNow },
-				CommandQueueCap:        1,
-				CommandEnqueueDeadline: time.Second,
-				InteractionWaitTimeout: 2 * time.Second,
-				DiscordAckTimeout:      time.Second,
-				DiscordSendTimeout:     time.Second,
-				LoopBackoffInitial:     time.Millisecond,
-				LoopBackoffMax:         time.Second,
-				MaxSleep:               time.Hour,
-			}
+			opts := routerOptions()
 			rend := newRenderer(reads, dc, opts)
 			eng := newEngine(tc.store, dc, rend, opts)
 			if tc.queueFull {
@@ -619,5 +619,71 @@ func TestRouterMutationsAndReplies(t *testing.T) {
 
 			assertCalls(t, dc, tc.want...)
 		})
+	}
+}
+
+// TestRouterEntryChecksRunInContractOrder proves, over every combination of
+// interaction kind, guild (right, other or a DM), channel, member and input,
+// that the first failing check in the docs/contracts.md order decides the
+// refusal: guild, then channel, then fixed member, then custom_id or
+// command syntax. No refused interaction reads the database.
+func TestRouterEntryChecksRunInContractOrder(t *testing.T) {
+	t.Parallel()
+	member, outsider := string(testRoster().Members[0].UserID), "999999999999999999"
+	// A valid input that is answered without writing: closing a private
+	// dialog, or /status, which reads once.
+	abort := ui.FormatCancelCustomID(testSessionID, ui.ConfirmDecisionAbort)
+
+	for _, kind := range []discord.InteractionKind{discord.InteractionKindComponent, discord.InteractionKindCommand} {
+		for _, guild := range []string{testGuildID, "1", ""} {
+			for _, channel := range []string{testChannelID, "1"} {
+				for _, user := range []string{member, outsider} {
+					for _, validInput := range []bool{true, false} {
+						in := command("status")
+						ack, invalid := "DeferReplyEphemeral", ui.RejectUnknownCommand
+						if !validInput {
+							in.CommandName = "skip"
+						}
+						if kind == discord.InteractionKindComponent {
+							in = button(abort)
+							in.MessageEphemeral = true
+							ack, invalid = "DeferUpdate", ui.RejectInvalidButton
+							if !validInput {
+								in.CustomID = "bogus"
+							}
+						}
+						in.GuildID, in.ChannelID, in.UserID = guild, channel, user
+
+						var want discord.Message
+						wantReads := int32(0)
+						switch {
+						case guild != testGuildID:
+							want = ui.RejectMessage(ui.RejectWrongGuild)
+						case channel != testChannelID:
+							want = ui.RejectMessage(ui.RejectWrongChannel)
+						case user != member:
+							want = ui.RejectMessage(ui.RejectNotMember)
+						case !validInput:
+							want = ui.RejectMessage(invalid)
+						case kind == discord.InteractionKindComponent:
+							want = ui.ConfirmationAborted()
+						default:
+							want, wantReads = ui.RenderStatus(testNow, attendance.StatusSnapshot{}, testRoster()), 1
+						}
+
+						reads := &fakeReads{}
+						dc := &fakeDiscord{}
+						newTestRouter(phaseReady, reads, dc).HandleInteraction(t.Context(), in)
+						got := dc.recorded()
+						if len(got) != 2 || got[0].method != ack || got[1].method != "EditReply" || !reflect.DeepEqual(got[1].msg, want) {
+							t.Fatalf("%+v: calls %+v, want %s then EditReply %+v", in, got, ack, want)
+						}
+						if n := reads.reads.Load(); n != wantReads {
+							t.Fatalf("%+v: DB reads = %d, want %d", in, n, wantReads)
+						}
+					}
+				}
+			}
+		}
 	}
 }
