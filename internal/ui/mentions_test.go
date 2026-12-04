@@ -13,139 +13,126 @@ import (
 	"momo-summit/internal/ui"
 )
 
+// TestDisplayNamesCannotChangeMentionTargets proves a security invariant
+// over seeded random rosters whose display names carry mention syntax. Every
+// renderer pings only the users its contract allows and shows each name
+// verbatim, so no display name can widen who is pinged.
 func TestDisplayNamesCannotChangeMentionTargets(t *testing.T) {
 	t.Parallel()
 	const seed1, seed2 = 23, 71
 	rng := rand.New(rand.NewPCG(seed1, seed2))
-	tokens := []string{"@everyone", "@here", "<@999999999999999999>", "<@!999999999999999999>", "<@&999999999999999999>", ""}
-	runes := []rune("あ🙂<@!&>#*01AZ")
-	session := askingSession(t, "2026-04-24")
-	now := jst2026(time.April, 24, 20, 0)
-	stoppedAt := jst2026(time.April, 21, 20, 0)
-	week := attendance.WeekKeyFromTime(now)
-	payload := attendance.NoticePayload{SessionID: session.ID, CandidateDate: session.CandidateDate.String(), Kind: attendance.NoticeKindAsk}
 	for trial := range 256 {
-		roster := testRoster()
-		var ids [4]string
-		var names [4]string
-		for i := range roster.Members {
-			ids[i] = strconv.FormatInt(300_000_000_000_000_000+int64(trial*len(ids)+i), 10)
-			var name strings.Builder
-			name.WriteRune(runes[rng.IntN(len(runes))])
-			name.WriteString(tokens[rng.IntN(len(tokens))])
-			for range rng.IntN(8) {
-				name.WriteRune(runes[rng.IntN(len(runes))])
-			}
-			names[i] = name.String()
-			roster.Members[i].UserID = attendance.MemberID(ids[i])
-			roster.Members[i].DisplayName = names[i]
-		}
+		roster := randomRoster(rng, trial)
 		actor := roster.Members[trial%len(roster.Members)]
-		view := attendance.SessionView{Session: session}
-		snap := attendance.StatusSnapshot{
-			Week: week,
-			WeeklySchedule: &attendance.WeeklySchedule{
-				WeekKey:    week,
-				DisabledAt: &stoppedAt,
-				DisabledBy: actor.UserID,
-			},
-			ActiveSession: &view,
-		}
-		initial, ok := ui.RenderNotice(payload, roster)
-		if !ok {
-			t.Fatal("valid initial ask rejected")
-		}
-		start := jst2026(time.April, 24, 23, 0)
-		decidedPayload := attendance.NoticePayload{
-			Kind:      attendance.NoticeKindDecided,
-			SessionID: session.ID,
-			StartAt:   &start,
-		}
-		reminderPayload := attendance.NoticePayload{
-			Kind:      attendance.NoticeKindReminder,
-			SessionID: session.ID,
-			StartAt:   &start,
-		}
+		var names []string
 		for _, m := range roster.Members {
-			decidedPayload.Participants = append(decidedPayload.Participants, attendance.NoticeParticipant{MemberID: m.UserID, Choice: attendance.ChoiceT2300})
-			reminderPayload.Participants = append(reminderPayload.Participants, attendance.NoticeParticipant{MemberID: m.UserID})
+			names = append(names, m.DisplayName)
 		}
-		decidedMsg, ok := ui.RenderNotice(decidedPayload, roster)
-		if !ok {
-			t.Fatal("valid decided notice rejected")
-		}
-		reminderMsg, ok := ui.RenderNotice(reminderPayload, roster)
-		if !ok {
-			t.Fatal("valid reminder notice rejected")
-		}
-		cancelledMsg, ok := ui.RenderNotice(attendance.NoticePayload{
-			Kind:         attendance.NoticeKindCancelled,
-			SessionID:    session.ID,
-			CancelReason: attendance.CancelReasonDeadlineUnanswered,
-		}, roster)
-		if !ok {
-			t.Fatal("valid cancelled notice rejected")
-		}
-		postponedMsg, ok := ui.RenderNotice(attendance.NoticePayload{
-			Kind:         attendance.NoticeKindPostponed,
-			SessionID:    session.ID,
-			CancelReason: attendance.CancelReasonAbsent,
-		}, roster)
-		if !ok {
-			t.Fatal("valid postponed notice rejected")
-		}
-		manualCancelMsg, ok := ui.RenderNotice(attendance.NoticePayload{
-			Kind:          attendance.NoticeKindManualCancelled,
-			SessionID:     session.ID,
-			CandidateDate: session.CandidateDate.String(),
-			ActorUserID:   actor.UserID,
-		}, roster)
-		if !ok {
-			t.Fatal("valid manual cancel notice rejected")
-		}
-		if !strings.Contains(manualCancelMsg.Content, "（実行: "+actor.DisplayName+"）") {
-			t.Fatalf("manual cancel seed=(%d,%d) trial=%d: missing actor %q", seed1, seed2, trial, actor.DisplayName)
-		}
-		weeklyStopMsg, ok := ui.RenderNotice(attendance.NoticePayload{
-			Kind:        attendance.NoticeKindWeeklyAskDisabled,
-			WeekKey:     week.String(),
-			ActorUserID: actor.UserID,
-		}, roster)
-		if !ok {
-			t.Fatal("valid weekly stop notice rejected")
-		}
-		statusMsg := ui.RenderStatus(now, snap, roster)
-		if !strings.Contains(statusMsg.Content, "停止済み（実行: "+actor.DisplayName+"）") {
-			t.Fatalf("private status seed=(%d,%d) trial=%d: missing weekly stop actor %q", seed1, seed2, trial, actor.DisplayName)
-		}
-		membersOnly := discord.MentionUsers(ids[:]...)
-		for _, tc := range []struct {
-			renderer      string
-			msg           discord.Message
-			want          discord.Mentions
-			answerSuffix  string
-			checkAllNames bool
-		}{
-			{"initial ask", initial, membersOnly, " : 未回答", true},
-			{"public ask", ui.RenderAskMessage(view, roster), membersOnly, " : 未回答", true},
-			{"decided notice", decidedMsg, membersOnly, " : 23:00", true},
-			{"reminder notice", reminderMsg, membersOnly, "", false},
-			{"cancelled notice", cancelledMsg, membersOnly, "", false},
-			{"postponed notice", postponedMsg, discord.MentionNone(), "", false},
-			{"manual cancel notice", manualCancelMsg, membersOnly, "", false},
-			{"weekly stop notice", weeklyStopMsg, discord.MentionUsers(string(actor.UserID)), "", false},
-			{"private status", statusMsg, discord.MentionNone(), " : 未回答", true},
-		} {
-			if !reflect.DeepEqual(tc.msg.Mentions, tc.want) {
-				t.Fatalf("%s seed=(%d,%d) trial=%d names=%q: mentions=%+v, want %+v", tc.renderer, seed1, seed2, trial, names, tc.msg.Mentions, tc.want)
+		for _, r := range renderEveryMessage(t, roster, actor) {
+			if !reflect.DeepEqual(r.msg.Mentions, r.mentions) {
+				t.Fatalf("%s seed=(%d,%d) trial=%d names=%q: mentions=%+v, want %+v", r.renderer, seed1, seed2, trial, names, r.msg.Mentions, r.mentions)
 			}
-			if tc.checkAllNames {
+			if r.answerSuffix != "" {
 				for _, name := range names {
-					if !strings.Contains(tc.msg.Content, "- "+name+tc.answerSuffix) {
-						t.Fatalf("%s seed=(%d,%d) trial=%d: missing answer line for %q", tc.renderer, seed1, seed2, trial, name)
+					if !strings.Contains(r.msg.Content, "- "+name+r.answerSuffix) {
+						t.Fatalf("%s seed=(%d,%d) trial=%d: missing answer line for %q", r.renderer, seed1, seed2, trial, name)
 					}
 				}
 			}
+			if !strings.Contains(r.msg.Content, r.contains) {
+				t.Fatalf("%s seed=(%d,%d) trial=%d: missing %q in\n%s", r.renderer, seed1, seed2, trial, r.contains, r.msg.Content)
+			}
 		}
+	}
+}
+
+// randomRoster returns four members with fresh user IDs and display names
+// that mix mention tokens with other text.
+func randomRoster(rng *rand.Rand, trial int) attendance.Roster {
+	tokens := []string{"@everyone", "@here", "<@999999999999999999>", "<@!999999999999999999>", "<@&999999999999999999>", ""}
+	runes := []rune("あ🙂<@!&>#*01AZ")
+	roster := testRoster()
+	for i := range roster.Members {
+		var name strings.Builder
+		name.WriteRune(runes[rng.IntN(len(runes))])
+		name.WriteString(tokens[rng.IntN(len(tokens))])
+		for range rng.IntN(8) {
+			name.WriteRune(runes[rng.IntN(len(runes))])
+		}
+		roster.Members[i].UserID = attendance.MemberID(strconv.FormatInt(300_000_000_000_000_000+int64(trial*len(roster.Members)+i), 10))
+		roster.Members[i].DisplayName = name.String()
+	}
+	return roster
+}
+
+// renderedMessage is one rendered message and what its contract allows.
+type renderedMessage struct {
+	renderer string
+	msg      discord.Message
+	mentions discord.Mentions
+	// answerSuffix follows every member's name in the answer lines; empty
+	// when the message lists no answers.
+	answerSuffix string
+	// contains is text the message must show verbatim.
+	contains string
+}
+
+// renderEveryMessage renders each message that shows display names or pings
+// members, with actor as the member who stopped the week or cancelled.
+func renderEveryMessage(t *testing.T, roster attendance.Roster, actor attendance.Member) []renderedMessage {
+	t.Helper()
+	session := askingSession(t, "2026-04-24")
+	now := jst2026(time.April, 24, 20, 0)
+	stoppedAt := jst2026(time.April, 21, 20, 0)
+	start := jst2026(time.April, 24, 23, 0)
+	week := attendance.WeekKeyFromTime(now)
+	view := attendance.SessionView{Session: session}
+
+	decided := attendance.NoticePayload{Kind: attendance.NoticeKindDecided, SessionID: session.ID, StartAt: &start}
+	reminder := attendance.NoticePayload{Kind: attendance.NoticeKindReminder, SessionID: session.ID, StartAt: &start}
+	for _, m := range roster.Members {
+		decided.Participants = append(decided.Participants, attendance.NoticeParticipant{MemberID: m.UserID, Choice: attendance.ChoiceT2300})
+		reminder.Participants = append(reminder.Participants, attendance.NoticeParticipant{MemberID: m.UserID})
+	}
+	render := func(p attendance.NoticePayload) discord.Message {
+		t.Helper()
+		msg, ok := ui.RenderNotice(p, roster)
+		if !ok {
+			t.Fatalf("RenderNotice rejected valid %s payload %+v", p.Kind, p)
+		}
+		return msg
+	}
+	status := ui.RenderStatus(now, attendance.StatusSnapshot{
+		Week:           week,
+		WeeklySchedule: &attendance.WeeklySchedule{WeekKey: week, DisabledAt: &stoppedAt, DisabledBy: actor.UserID},
+		ActiveSession:  &view,
+	}, roster)
+
+	members := discord.MentionUsers(roster.UserIDs()...)
+	return []renderedMessage{
+		{
+			renderer: "initial ask", mentions: members, answerSuffix: " : 未回答",
+			msg: render(attendance.NoticePayload{Kind: attendance.NoticeKindAsk, SessionID: session.ID, CandidateDate: session.CandidateDate.String()}),
+		},
+		{renderer: "public ask", msg: ui.RenderAskMessage(view, roster), mentions: members, answerSuffix: " : 未回答"},
+		{renderer: "decided notice", msg: render(decided), mentions: members, answerSuffix: " : 23:00"},
+		{renderer: "reminder notice", msg: render(reminder), mentions: members},
+		{
+			renderer: "cancelled notice", mentions: members,
+			msg: render(attendance.NoticePayload{Kind: attendance.NoticeKindCancelled, SessionID: session.ID, CancelReason: attendance.CancelReasonDeadlineUnanswered}),
+		},
+		{
+			renderer: "postponed notice", mentions: discord.MentionNone(),
+			msg: render(attendance.NoticePayload{Kind: attendance.NoticeKindPostponed, SessionID: session.ID, CancelReason: attendance.CancelReasonAbsent}),
+		},
+		{
+			renderer: "manual cancel notice", mentions: members, contains: "（実行: " + actor.DisplayName + "）",
+			msg: render(attendance.NoticePayload{Kind: attendance.NoticeKindManualCancelled, SessionID: session.ID, CandidateDate: session.CandidateDate.String(), ActorUserID: actor.UserID}),
+		},
+		{
+			renderer: "weekly stop notice", mentions: discord.MentionUsers(string(actor.UserID)),
+			msg: render(attendance.NoticePayload{Kind: attendance.NoticeKindWeeklyAskDisabled, WeekKey: week.String(), ActorUserID: actor.UserID}),
+		},
+		{renderer: "private status", msg: status, mentions: discord.MentionNone(), answerSuffix: " : 未回答", contains: "停止済み（実行: " + actor.DisplayName + "）"},
 	}
 }
