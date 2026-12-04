@@ -149,8 +149,8 @@ func newTestRouter(phase runtimePhase, reads *fakeReads, dc *fakeDiscord) *route
 		DiscordAckTimeout:  time.Second,
 		DiscordSendTimeout: time.Second,
 	}
-	var p atomic.Int32
-	p.Store(int32(phase))
+	var p atomicPhase
+	p.Store(phase)
 	return newRouter(reads, newEngine(nil, dc, nil, opts), dc, &p, opts)
 }
 
@@ -516,7 +516,7 @@ func TestRouterStopsBeforeStatusReadWhenDrainStartsDuringAck(t *testing.T) {
 	reads := &fakeReads{}
 	dc := &fakeDiscord{}
 	r := newTestRouter(phaseReady, reads, dc)
-	dc.afterDeferReply = func() { r.phase.Store(int32(phaseDraining)) }
+	dc.afterDeferReply = func() { r.phase.Store(phaseDraining) }
 
 	r.HandleInteraction(t.Context(), command("status"))
 
@@ -840,8 +840,8 @@ func TestRouterMutationsAndReplies(t *testing.T) {
 				})
 			}
 
-			var p atomic.Int32
-			p.Store(int32(phaseReady))
+			var p atomicPhase
+			p.Store(phaseReady)
 			r := newRouter(reads, eng, dc, &p, opts)
 			r.HandleInteraction(t.Context(), tc.in)
 

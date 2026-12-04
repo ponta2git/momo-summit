@@ -136,7 +136,7 @@ func startAttendanceBot(t *testing.T, writes EngineStore, store *postgres.Store,
 	})
 	handle := awaitValue(t, dc.gateway)
 	deadline := time.Now().Add(5 * time.Second)
-	for runtimePhase(b.phase.Load()) != phaseReady {
+	for b.phase.Load() != phaseReady {
 		if time.Now().After(deadline) {
 			t.Fatal("bot did not become ready")
 		}

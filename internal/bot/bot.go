@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"momo-summit/internal/attendance"
@@ -21,7 +20,7 @@ type Bot struct {
 	router *router
 	dc     DiscordClient
 	opts   Options
-	phase  atomic.Int32
+	phase  atomicPhase
 	log    *slog.Logger
 }
 
@@ -39,7 +38,7 @@ func New(store EngineStore, reads ReadStore, dc DiscordClient, opts Options) *Bo
 		opts: opts,
 		log:  opts.Logger.With(slog.String("component", "bot")),
 	}
-	b.phase.Store(int32(phaseStarting))
+	b.phase.Store(phaseStarting)
 	b.rend = newRenderer(reads, dc, opts)
 	b.engine = newEngine(store, dc, b.rend, opts)
 	b.router = newRouter(reads, b.engine, dc, &b.phase, opts)
@@ -56,7 +55,7 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 	var stopOnce sync.Once
 	triggerStop := func() {
 		stopOnce.Do(func() {
-			b.phase.Store(int32(phaseDraining))
+			b.phase.Store(phaseDraining)
 			b.dc.StopIdentify(workCtx)
 			close(stopCh)
 		})
@@ -84,7 +83,7 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 	// outbox delivery proceed independently of Gateway availability.
 	go b.rend.Run(workCtx, stopCh)
 	go b.engine.Run(workCtx, func() {
-		if b.phase.CompareAndSwap(int32(phaseStarting), int32(phaseReady)) {
+		if b.phase.CompareAndSwap(phaseStarting, phaseReady) {
 			b.log.InfoContext(workCtx, "bot ready")
 		}
 	})

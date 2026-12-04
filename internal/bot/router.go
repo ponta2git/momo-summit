@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"runtime/metrics"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,24 +13,16 @@ import (
 	"momo-summit/internal/ui"
 )
 
-type runtimePhase int32
-
-const (
-	phaseStarting runtimePhase = iota
-	phaseReady
-	phaseDraining
-)
-
 type router struct {
 	reads  ReadStore
 	engine *engine
 	dc     DiscordClient
 	opts   Options
-	phase  *atomic.Int32
+	phase  *atomicPhase
 	log    *slog.Logger
 }
 
-func newRouter(reads ReadStore, eng *engine, dc DiscordClient, phase *atomic.Int32, opts Options) *router {
+func newRouter(reads ReadStore, eng *engine, dc DiscordClient, phase *atomicPhase, opts Options) *router {
 	return &router{
 		reads:  reads,
 		engine: eng,
@@ -84,7 +75,7 @@ func (r *router) acknowledge(workCtx context.Context, in discord.Interaction) in
 			respond = r.dc.EditReply // Close the private dialog by replacing its buttons.
 		}
 	case discord.InteractionKindCommand:
-		if runtimePhase(r.phase.Load()) == phaseReady {
+		if r.phase.Load() == phaseReady {
 			err = r.dc.DeferReplyEphemeral(ctx, in)
 			respond = r.dc.EditReply
 		} else {
@@ -102,7 +93,7 @@ func (r *router) acknowledge(workCtx context.Context, in discord.Interaction) in
 
 func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *discord.Message {
 	// Drain may have started while Discord was acknowledging the interaction.
-	if runtimePhase(r.phase.Load()) != phaseReady {
+	if r.phase.Load() != phaseReady {
 		return new(ui.TryAgainLaterMessage())
 	}
 	if reason := r.entryRejection(in); reason != "" {
