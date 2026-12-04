@@ -51,18 +51,22 @@ SELECT latest.id::text, COALESCE(parent.id::text, '')
 // Interaction previews and confirmations read the same fields. Only the
 // write path locks, and it addresses exactly the legacy ID shown in the dialog.
 const selectInteractionSession = `
-SELECT id::text, legacy_id, source, candidate_date_iso::text, status, deadline_at, reminder_at, COALESCE(ask_message_id, '')
+SELECT id::text, legacy_id, source, week_key, candidate_date_iso::text, status, channel_id, deadline_at, reminder_at, COALESCE(ask_message_id, '')
   FROM public.sessions`
 
 func readInteractionSession(row *sql.Row) (attendance.Session, error) {
 	var session attendance.Session
-	var date string
+	var week, date string
 	var reminderAt sql.NullTime
-	if err := row.Scan(&session.ID, &session.LegacyID, &session.Source, &date, &session.Status,
-		&session.DeadlineAt, &reminderAt, &session.AskMessageID); err != nil {
+	if err := row.Scan(&session.ID, &session.LegacyID, &session.Source, &week, &date, &session.Status,
+		&session.ChannelID, &session.DeadlineAt, &reminderAt, &session.AskMessageID); err != nil {
 		return session, err
 	}
 	var err error
+	session.WeekKey, err = attendance.ParseWeekKey(week)
+	if err != nil {
+		return attendance.Session{}, &Error{Op: "decode_session_week_key", Kind: ErrorKindInternal}
+	}
 	session.CandidateDate, err = attendance.ParseDate(date)
 	if err != nil {
 		return attendance.Session{}, &Error{Op: "decode_session_candidate_date", Kind: ErrorKindInternal}
@@ -95,13 +99,24 @@ func (s *Store) LoadActiveSession(ctx context.Context) (*attendance.Session, err
 	return &session, nil
 }
 
+// LoadWeeklySchedule reads just the target week for a /cancel_week preview.
+func (s *Store) LoadWeeklySchedule(ctx context.Context, week attendance.WeekKey) (*attendance.WeeklySchedule, error) {
+	var schedule *attendance.WeeklySchedule
+	err := s.withReadSlot(ctx, "load_weekly_schedule", func(ctx context.Context) error {
+		var err error
+		schedule, err = readWeeklySchedule(s.db.QueryRowContext(ctx, queryWeeklyScheduleSQL, week.String()), week)
+		return err
+	})
+	return schedule, err
+}
+
 // LoadStatusSnapshot reads this week's Friday auto-ask schedule and the active
 // session with its responses from one consistent snapshot for /status.
 func (s *Store) LoadStatusSnapshot(ctx context.Context, week attendance.WeekKey) (attendance.StatusSnapshot, error) {
 	snap := attendance.StatusSnapshot{Week: week}
 	err := s.inReadTx(ctx, "load_status_snapshot", func(txCtx context.Context, tx *sql.Tx) error {
 		var err error
-		snap.WeeklySchedule, err = loadWeeklySchedule(txCtx, tx, week)
+		snap.WeeklySchedule, err = readWeeklySchedule(tx.QueryRowContext(txCtx, queryWeeklyScheduleSQL, week.String()), week)
 		if err != nil {
 			return err
 		}
@@ -152,10 +167,10 @@ func (s *Store) LoadStartupRenderTargets(ctx context.Context) ([]attendance.Sess
 	return ids, err
 }
 
-func loadWeeklySchedule(ctx context.Context, tx *sql.Tx, week attendance.WeekKey) (*attendance.WeeklySchedule, error) {
+func readWeeklySchedule(row *sql.Row, week attendance.WeekKey) (*attendance.WeeklySchedule, error) {
 	schedule := attendance.WeeklySchedule{WeekKey: week}
 	var disabledAt sql.NullTime
-	err := tx.QueryRowContext(ctx, queryWeeklyScheduleSQL, week.String()).Scan(&schedule.AutoSessionID, &disabledAt, &schedule.DisabledBy)
+	err := row.Scan(&schedule.AutoSessionID, &disabledAt, &schedule.DisabledBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

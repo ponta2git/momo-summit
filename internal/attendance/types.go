@@ -12,7 +12,6 @@ const (
 	ReminderOmitThreshold       = 10 * time.Minute
 	MaxPostponeCount            = 1
 	MaxDeliveryAttempts         = 10
-	NotificationPurgeAfter      = 30 * 24 * time.Hour
 	StartupFailedRecoveryWindow = 24 * time.Hour
 )
 
@@ -204,7 +203,7 @@ const (
 	WeeklyAskSkippedOutsideWindow WeeklyAskKind = "skipped_outside_window"
 	WeeklyAskSkippedDisabled      WeeklyAskKind = "skipped_disabled"
 	WeeklyAskSkippedAlreadyExists WeeklyAskKind = "skipped_already_exists"
-	WeeklyAskSkippedActiveSession WeeklyAskKind = "skipped_active_session"
+	WeeklyAskSkippedOccupied      WeeklyAskKind = "skipped_occupied"
 )
 
 // WeeklyAskOutcome reports the deterministic outcome of EnsureWeeklyAsk.

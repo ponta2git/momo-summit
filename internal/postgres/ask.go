@@ -20,33 +20,47 @@ func (s *Store) Ask(ctx context.Context, now time.Time, channelID string) (atten
 
 	var out attendance.CommandOutcome
 	err := s.inTx(ctx, "ask", func(ctx context.Context, tx *sql.Tx) error {
-		id, err := newCanonicalUUID()
+		id, err := insertAskingSession(ctx, tx, now, attendance.Session{
+			WeekKey: attendance.WeekKeyFromTime(now), CandidateDate: date, Source: attendance.SourceManual, ChannelID: channelID,
+		})
 		if err != nil {
 			return err
 		}
-		const insert = `
-INSERT INTO public.sessions (id, legacy_id, week_key, candidate_date_iso, source, status,
-                             channel_id, deadline_at, created_at, updated_at)
-VALUES ($1::uuid, $1::text, $2::text, $3::date, 'manual', 'ASKING', $4::text,
-        $5::timestamptz, $6::timestamptz, $6::timestamptz)
-ON CONFLICT DO NOTHING`
-		n, err := execRowsAffected(ctx, tx, insert, id, attendance.WeekKeyFromTime(now).String(), date.String(), channelID, deadline, now)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
+		if id == "" {
 			out.Kind = attendance.OutcomeRejectedConflict
 			return nil
 		}
-		if err := enqueueNotice(ctx, tx, now, attendance.NoticePayload{
-			Kind: attendance.NoticeKindAsk, SessionID: attendance.SessionID(id), CandidateDate: date.String(),
-		}); err != nil {
+		if err := enqueueAsk(ctx, tx, now, id, date); err != nil {
 			return err
 		}
 		out.Kind = attendance.OutcomeAccepted
 		return nil
 	})
 	return out, err
+}
+
+// All three recruitment paths contend for the same unique active and date slots.
+// An empty ID means another session already occupies a slot.
+func insertAskingSession(ctx context.Context, tx *sql.Tx, now time.Time, s attendance.Session) (attendance.SessionID, error) {
+	id, err := newCanonicalUUID()
+	if err != nil {
+		return "", err
+	}
+	n, err := execRowsAffected(ctx, tx, `
+INSERT INTO public.sessions (id, legacy_id, week_key, candidate_date_iso, source, parent_session_id,
+                             postpone_count, status, channel_id, deadline_at, created_at, updated_at)
+VALUES ($1::uuid, $1::text, $2::text, $3::date, $4::text, NULLIF($5::text, '')::uuid,
+        $6::integer, 'ASKING', $7::text, $8::timestamptz, $9::timestamptz, $9::timestamptz)
+ON CONFLICT DO NOTHING`, id, s.WeekKey.String(), s.CandidateDate.String(), string(s.Source), string(s.ParentSessionID),
+		s.PostponeCount, s.ChannelID, attendance.DeadlineOf(s.CandidateDate), now)
+	if err != nil || n == 0 {
+		return "", err
+	}
+	return attendance.SessionID(id), nil
+}
+
+func enqueueAsk(ctx context.Context, tx *sql.Tx, now time.Time, id attendance.SessionID, date attendance.Date) error {
+	return enqueueNotice(ctx, tx, now, attendance.NoticePayload{Kind: attendance.NoticeKindAsk, SessionID: id, CandidateDate: date.String()})
 }
 
 // Answer locks the session before checking its status, cutoff and canonical

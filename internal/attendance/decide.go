@@ -87,6 +87,18 @@ func (s Session) CheckAnswer(now time.Time, messageID string) OutcomeKind {
 	}
 }
 
+// CheckCancelWeek is shared by the private preview and the locked confirmation.
+func (s *WeeklySchedule) CheckCancelWeek() OutcomeKind {
+	switch {
+	case s != nil && s.AutoSessionID != "":
+		return OutcomeRejectedConflict
+	case s != nil && s.DisabledAt != nil:
+		return OutcomeRejectedAlreadySet
+	default:
+		return OutcomeAccepted
+	}
+}
+
 // DueTransition is the atomic state change, optional HeldEvent participant
 // list, and optional outbox payload produced when a session timer is due.
 type DueTransition struct {
@@ -110,7 +122,7 @@ func (v SessionView) SettleDue(now time.Time, roster Roster) (DueTransition, boo
 		participants, ok := rosterParticipants(v.Responses, roster)
 		slot, slotOK := StartSlot(roster, v.Responses)
 		if !ok || !slotOK {
-			closed, notice := s.closeCancelled(CancelReasonDeadlineUnanswered)
+			closed, notice := s.closeCancelled(now, CancelReasonDeadlineUnanswered)
 			return DueTransition{Session: closed, Notice: &notice}, true
 		}
 		s.DecidedStartAt = new(StartTimeOf(s.CandidateDate, slot))
@@ -160,10 +172,9 @@ func (v SessionView) SettleDue(now time.Time, roster Roster) (DueTransition, boo
 	}
 }
 
-// CloseAbsent transitions an asking session to COMPLETED for an absence
-// confirmation and builds its mandatory public cancellation notice.
-func (s Session) CloseAbsent() (Session, NoticePayload) {
-	return s.closeCancelled(CancelReasonAbsent)
+// CloseAbsent settles a confirmed absence and builds the parent session's notice.
+func (s Session) CloseAbsent(now time.Time) (Session, NoticePayload) {
+	return s.closeCancelled(now, CancelReasonAbsent)
 }
 
 // CloseCancel transitions an active session to COMPLETED for /cancel and
@@ -176,12 +187,36 @@ func (s Session) CloseCancel(actor MemberID) (Session, NoticePayload) {
 	return s, p
 }
 
-func (s Session) closeCancelled(reason CancelReason) (Session, NoticePayload) {
+// PostponedChild builds the Saturday recruitment spawned when a Friday weekly
+// auto session is postponed. It inherits the parent's week key rather than
+// recomputing it from Saturday's date.
+func (s Session) PostponedChild() (Session, bool) {
+	if s.Status != StatusPostponed {
+		return Session{}, false
+	}
+	date := s.CandidateDate.AddDays(1)
+	return Session{
+		WeekKey:         s.WeekKey,
+		CandidateDate:   date,
+		Source:          SourcePostponed,
+		ParentSessionID: s.ID,
+		PostponeCount:   MaxPostponeCount,
+		ChannelID:       s.ChannelID,
+		Status:          StatusAsking,
+		DeadlineAt:      DeadlineOf(date),
+	}, true
+}
+
+func (s Session) closeCancelled(now time.Time, reason CancelReason) (Session, NoticePayload) {
 	s.Status, s.CancelReason = StatusCompleted, reason
 	if s.Source == SourcePostponed {
 		s.CancelReason = CancelReasonSaturdayCancelled
 	}
-	p := sessionNotice(s, NoticeKindCancelled)
+	kind := NoticeKindCancelled
+	if s.Source == SourceWeeklyAuto && s.CandidateDate.Weekday() == time.Friday && now.Before(DeadlineOf(s.CandidateDate.AddDays(1))) {
+		s.Status, kind = StatusPostponed, NoticeKindPostponed
+	}
+	p := sessionNotice(s, kind)
 	p.CancelReason = s.CancelReason
 	return s, p
 }

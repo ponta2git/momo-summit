@@ -74,7 +74,6 @@ type NoticePayload struct {
 	CancelReason  CancelReason        `json:"cancel_reason,omitempty"`
 	ActorUserID   MemberID            `json:"actor_user_id,omitempty"`
 	Participants  []NoticeParticipant `json:"participants,omitempty"`
-	MentionAll    bool                `json:"mention_all,omitempty"`
 }
 
 // SessionLegacyID returns the external session ID used in dedupe keys and custom_ids.
@@ -85,8 +84,11 @@ func (p NoticePayload) SessionLegacyID() string {
 	return string(p.SessionID)
 }
 
-// SessionKey identifies session notices across canonical and migrated IDs.
-func (p NoticePayload) SessionKey() string {
+// DedupeKey addresses a weekly stop by week and a session post by its external ID.
+func (p NoticePayload) DedupeKey() string {
+	if p.Kind == NoticeKindWeeklyAskDisabled {
+		return WeeklyDisabledDedupeKey(WeekKey{key: p.WeekKey})
+	}
 	return SessionDedupeKey(p.SessionLegacyID(), p.Kind)
 }
 

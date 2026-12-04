@@ -88,7 +88,7 @@ Go 版が読み書きするテーブルは `members`、`sessions`、`weekly_ask_
 - **省略する排他機構**: 単一プロセス内での直列化と DB の一意制約・条件付き UPDATE で整合性が保てるため、出欠系での `pg_advisory_xact_lock`、`responses.source_interaction_id` の snowflake 順序比較、`sessions.revision` 採番、`sessions.request_id` による冪等再利用は行わない（`source_interaction_id`・`request_id` は NULL、`revision` は 0 のまま）。
 - **原子性の境界**:
   - 状態遷移・回答保存・必須通知（`discord_notifications` への `PENDING` 登録）は同一 transaction で確定する。
-  - 週次自動募集の生成では、`sessions` の作成、`weekly_ask_schedules` への `auto_session_id` 登録（未停止かつ未生成の条件付き upsert）、および募集通知の `PENDING` 登録を同一 transaction で確定する。
+  - 週次自動募集の生成と `/cancel_week` は、当週の `weekly_ask_schedules` 行を確保してロックしてから判定する。週次生成では、`sessions` の作成、未停止かつ未生成の週への `auto_session_id` 登録、募集通知の `PENDING` 登録を同一 transaction で確定する。
   - `ASKING` が欠席・締切で終了（`POSTPONED` / `DECIDED` / `COMPLETED`）するときは、同一 transaction 内でその Session に残る未送信の募集通知（`family = 'attendance'`、`PENDING` または未整理 `FAILED`）を `CANCELLED`（`cancel_reason = 'session_closed'`、`terminal_at = now`）にする。金曜自動募集から土曜回へ順延するときは、親の `POSTPONED` 化、旧募集通知の取消、土曜回（`ASKING`）の作成、中止通知と土曜回募集通知の `PENDING` 登録を同一 transaction で確定する。
   - `/cancel` の確定では、対象 Session を `COMPLETED`（`cancel_reason = 'manual_cancelled'`）へ条件付き UPDATE し、同一 transaction 内でその Session に紐づく `PENDING` および未整理 `FAILED` の出欠通知を `CANCELLED`（`cancel_reason = 'session_cancelled'`、`terminal_at = now`）にしたうえで、キャンセル通知を `PENDING` 登録して commit する。
   - `/cancel_week` では、`weekly_ask_schedules` の停止と停止通知の `PENDING` 登録を同一 transaction で確定する。Discord I/O はすべて transaction の外で行う。

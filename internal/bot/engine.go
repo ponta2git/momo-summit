@@ -205,16 +205,34 @@ func (e *engine) runCycle(ctx context.Context) (next time.Time, dirty []attendan
 		return time.Time{}, nil, nil
 	}
 	now := e.snapshotNow()
-	if !work.SessionAt.IsZero() && !work.SessionAt.After(now) {
+	due := !work.SessionAt.IsZero() && !work.SessionAt.After(now)
+	if due {
 		out, err := e.store.ProcessDue(ctx, now, e.opts.Roster)
 		if err == nil && len(out.DirtySessionIDs) > 0 {
 			e.log.InfoContext(ctx, "due session settled", slog.String("session_id", string(out.DirtySessionIDs[0])))
 		}
-		// Reload the schedule before delivering: the transition may have
-		// cancelled the previous head. A lost commit reply still needs a redraw.
-		return time.Time{}, out.DirtySessionIDs, err
+		dirty = out.DirtySessionIDs
+		if err != nil {
+			return time.Time{}, dirty, err
+		}
+		// Weekly creation starts a separate transaction and may cross a cutoff.
+		now = e.snapshotNow()
 	}
-	// Startup accepts commands after the initial deadline check, even if
+	if (due || work.SessionAt.IsZero()) && attendance.InWeeklyAskWindow(now) && !isClosed(e.stopCh) {
+		out, err := e.store.EnsureWeeklyAsk(ctx, now, e.opts.ChannelID)
+		if err != nil {
+			return time.Time{}, dirty, err
+		}
+		if out.Kind == attendance.WeeklyAskCreated {
+			e.log.InfoContext(ctx, "weekly recruitment created", slog.String("session_id", string(out.SessionID)))
+			return time.Time{}, dirty, nil
+		}
+	}
+	if due {
+		// Reload the FIFO head after settlement before attempting delivery.
+		return time.Time{}, dirty, nil
+	}
+	// Startup accepts commands after deadline and weekly checks, even if
 	// delivery is backed off or currently blocked in Discord.
 	if e.onReady != nil {
 		e.onReady()

@@ -31,7 +31,6 @@ type Tuning struct {
 	OutboxBackoffMax     time.Duration
 	RendererMaxRetrySpan time.Duration
 	MaxSleep             time.Duration
-	PurgeBatchLimit      int
 
 	DiscordAckTimeout      time.Duration
 	DiscordSendTimeout     time.Duration
@@ -72,7 +71,6 @@ func DefaultTuning() Tuning {
 		OutboxBackoffMax:     5 * time.Minute,
 		RendererMaxRetrySpan: 10 * time.Minute,
 		MaxSleep:             10 * time.Minute,
-		PurgeBatchLimit:      100,
 
 		DiscordAckTimeout:      2 * time.Second,
 		DiscordSendTimeout:     5 * time.Second,
@@ -131,7 +129,7 @@ func (t Tuning) Validate() error {
 		return errors.New("identify rate limiter bounds must protect Discord 1000/24h limit")
 	case t.SessionStartMinRemain < 1:
 		return errors.New("session start minimum remaining threshold must be positive")
-	case t.PurgeBatchLimit < 1 || t.MaxSleep <= 0 || t.RendererMaxRetrySpan <= 0:
+	case t.MaxSleep <= 0 || t.RendererMaxRetrySpan <= 0:
 		return errors.New("scheduler and renderer parameters must be positive")
 	case t.StartupRetryInitial <= 0 || t.StartupRetryMax < t.StartupRetryInitial:
 		return errors.New("startup retry bounds invalid")

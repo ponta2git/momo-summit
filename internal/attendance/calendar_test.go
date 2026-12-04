@@ -53,6 +53,20 @@ func TestJSTCalendarRoundTrips(t *testing.T) {
 				if got, want := date.AddDays(-1).String(), day.AddDate(0, 0, -1).Format(time.DateOnly); got != want {
 					t.Fatalf("%s - 1 day = %s, want %s", date, got, want)
 				}
+				isFriday := day.Weekday() == time.Friday
+				for _, probe := range [...]struct {
+					at   time.Time
+					want bool
+				}{
+					{day.Add(8*time.Hour - time.Nanosecond), false},
+					{day.Add(8 * time.Hour), isFriday},
+					{day.Add(21*time.Hour + 30*time.Minute - time.Nanosecond), isFriday},
+					{day.Add(21*time.Hour + 30*time.Minute), false},
+				} {
+					if got := attendance.InWeeklyAskWindow(probe.at.UTC()); got != probe.want {
+						t.Fatalf("InWeeklyAskWindow(%s) = %t, want %t", probe.at, got, probe.want)
+					}
+				}
 			}
 			week++
 		}

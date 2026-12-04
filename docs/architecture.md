@@ -36,7 +36,7 @@
 | `internal/postgres` | 共有 DB の起動時復旧・ユースケース単位 Tx・出欠専用 outbox の全 SQL を閉じ込める | `attendance` | `pgx/v5`, `google/uuid` |
 | `internal/discord` | Discord Gateway / REST を包み、独立 ack・安全なメンション・Gateway 終了分類・秘匿ログ/エラーを保証する | なし | `disgo` |
 | `internal/ui` | 永続状態から Discord 文面・ボタン・コマンドを構築し、`custom_id` を厳密解析する | `attendance`, `discord` | `google/uuid` |
-| `internal/bot` | 稼働中の Interaction 受付・単一書込みループ・公開再描画・コマンド同期補完・ドレインを駆動する | `attendance`, `ui`, `discord` | なし |
+| `internal/bot` | 稼働中の Interaction 受付・単一書込みループ・公開再描画・コマンド同期補完・ドレインを駆動する | `attendance`, `ui`, `discord` | `google/uuid` |
 
 ```text
 main ──► config, attendance, postgres, discord, ui, bot
@@ -174,7 +174,7 @@ Interaction の受付順・検証順は [contracts.md](./contracts.md#interactio
 | 設定 TOML | `github.com/pelletier/go-toml/v2` | 推移依存 0。[infrastructure.md](./infrastructure.md#設定の入力) と [.golangci.yml](../.golangci.yml) の `musttag` 準拠。未知キー拒否と行番号抽出により秘匿要件を満たす。 |
 | PostgreSQL | `github.com/jackc/pgx/v5`（`stdlib`） | `database/sql` と統合でき `sqlclosecheck` / `rowserrcheck` が効く。単純実行モードとキャッシュ 0 で PgBouncer と Scale to Zero の双方に適合する。 |
 | Discord | `github.com/disgoorg/disgo` | rate limiter 待機を含め context で制御でき、ack 用と通常用で独立した HTTP/REST クライアントを分離できる。`Nonce` + `EnforceNonce` を型付きで持ち、音声系をリンクしない。 |
-| UUID | `github.com/google/uuid` | 推移依存 0。新規レコードの UUID 生成と `custom_id` の canonical UUID 検証に使う。 |
+| UUID | `github.com/google/uuid` | 推移依存 0。新規レコードや確認ボタン nonce の UUID 生成と `custom_id` の canonical UUID 検証に使う。 |
 
 ログ（`log/slog`）・時刻（`time.FixedZone`）・タイマ（`time.Timer`）・ジッタ乱数（`math/rand/v2`）・ハッシュ（`crypto/sha256`）・HTTP（`net/http`）・並行時刻テスト（`testing/synctest`）は Go 標準ライブラリで完結させる。
 

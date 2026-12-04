@@ -25,11 +25,11 @@ func (s *Store) ConfirmAbsent(ctx context.Context, now time.Time, in attendance.
 		if out.Kind = session.CheckAsking(now); out.Kind != attendance.OutcomeAccepted {
 			return nil
 		}
-		closed, notice := session.CloseAbsent()
+		closed, notice := session.CloseAbsent(now)
 		n, err := execRowsAffected(ctx, tx, `
-UPDATE public.sessions SET status = 'COMPLETED', cancel_reason = $2::text, updated_at = $3::timestamptz
- WHERE id = $1::uuid AND status = 'ASKING' AND deadline_at > $3::timestamptz`,
-			string(session.ID), string(closed.CancelReason), now)
+UPDATE public.sessions SET status = $2::text, cancel_reason = $3::text, updated_at = $4::timestamptz
+ WHERE id = $1::uuid AND status = 'ASKING' AND deadline_at > $4::timestamptz`,
+			string(session.ID), string(closed.Status), string(closed.CancelReason), now)
 		if err != nil {
 			return err
 		}
@@ -40,10 +40,7 @@ UPDATE public.sessions SET status = 'COMPLETED', cancel_reason = $2::text, updat
 		if err := saveResponse(ctx, tx, now, session.ID, in.Actor, attendance.ChoiceAbsent); err != nil {
 			return err
 		}
-		if err := cancelClosedAsk(ctx, tx, now, session.LegacyID); err != nil {
-			return err
-		}
-		if err := enqueueNotice(ctx, tx, now, notice); err != nil {
+		if err := finishAsking(ctx, tx, now, closed, notice); err != nil {
 			return err
 		}
 		out.DirtySessionIDs = []attendance.SessionID{session.ID}

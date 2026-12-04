@@ -83,6 +83,10 @@ func (s *Store) Stats() sql.DBStats {
 	return s.db.Stats()
 }
 
+// errRollbackTx aborts a write transaction cleanly without reporting an error
+// when a business outcome skips or rejects after inserting a lock row.
+var errRollbackTx = errors.New("rollback transaction without error")
+
 // inTx runs fn inside a READ COMMITTED transaction with transaction-local
 // statement, lock, and idle-in-transaction timeouts (PgBouncer safe), and
 // sanitizes every returned error through classifyError.
@@ -124,6 +128,9 @@ SELECT set_config('statement_timeout', $1::text, true),
 	}
 
 	if err := fn(txCtx, tx); err != nil {
+		if errors.Is(err, errRollbackTx) {
+			return tx.Rollback()
+		}
 		return err
 	}
 	return tx.Commit()

@@ -131,6 +131,16 @@ func ReminderOf(candidateDate Date, slot Slot) time.Time {
 	return StartTimeOf(candidateDate, slot).Add(-ReminderLead)
 }
 
+// InWeeklyAskWindow reports whether Friday's recruitment can still be opened.
+func InWeeklyAskWindow(now time.Time) bool {
+	local := now.In(JST)
+	if local.Weekday() != time.Friday {
+		return false
+	}
+	mins := local.Hour()*60 + local.Minute()
+	return mins >= AskHour*60 && mins < DeadlineHour*60+DeadlineMinute
+}
+
 // NextFridayAsk returns the next Friday 08:00 JST strictly after now.
 func NextFridayAsk(now time.Time) time.Time {
 	local := now.In(JST)

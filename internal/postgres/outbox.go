@@ -114,7 +114,7 @@ INSERT INTO public.discord_notifications (id, family, kind, dedupe_key, payload,
                                           status, next_attempt_at, created_at, updated_at)
 VALUES ($1::text, 'attendance', 'send_message', $2::text, $3::jsonb, $4::text,
         'PENDING', $5::timestamptz, $5::timestamptz, $5::timestamptz)`
-	_, err = tx.ExecContext(ctx, insert, noticeID.String(), payload.SessionKey(), body, hash, now)
+	_, err = tx.ExecContext(ctx, insert, noticeID.String(), payload.DedupeKey(), body, hash, now)
 	return err
 }
 
@@ -185,10 +185,4 @@ func (s *Store) CancelExpiredNotification(ctx context.Context, now time.Time, id
 		)
 		return err
 	})
-}
-
-// PurgeHistory purges up to batchLimit terminal attendance notifications older
-// than 30 days along with any legacy discord_notification_parts child rows.
-func (s *Store) PurgeHistory(_ context.Context, _ time.Time, _ int) (int, error) {
-	return 0, ErrNotImplemented
 }

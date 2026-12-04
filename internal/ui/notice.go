@@ -12,7 +12,7 @@ import (
 // RenderNotice rebuilds a public post from immutable outbox inputs. The
 // allowlist is restricted to members still in the configured roster.
 func RenderNotice(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
-	if !isCanonicalUUID(string(p.SessionID)) || (p.LegacyID != "" && !isCanonicalUUID(p.LegacyID)) {
+	if p.Kind != attendance.NoticeKindWeeklyAskDisabled && (!isCanonicalUUID(string(p.SessionID)) || (p.LegacyID != "" && !isCanonicalUUID(p.LegacyID))) {
 		return discord.Message{}, false
 	}
 	switch p.Kind {
@@ -20,8 +20,8 @@ func RenderNotice(p attendance.NoticePayload, roster attendance.Roster) (discord
 		return renderInitialAsk(p, roster)
 	case attendance.NoticeKindDecided, attendance.NoticeKindReminder:
 		return renderEventNotice(p, roster)
-	case attendance.NoticeKindCancelled:
-		return renderCancelledNotice(p.CancelReason, roster)
+	case attendance.NoticeKindCancelled, attendance.NoticeKindPostponed:
+		return renderCancelledNotice(p, roster)
 	case attendance.NoticeKindManualCancelled:
 		date, err := attendance.ParseDate(p.CandidateDate)
 		if err != nil || !isCanonicalSnowflake(string(p.ActorUserID)) {
@@ -32,16 +32,31 @@ func RenderNotice(p attendance.NoticePayload, roster attendance.Roster) (discord
 			name = m.DisplayName
 		}
 		return rosterNotice("🛑 "+formatDate(date)+" の募集をキャンセルしました（実行: "+name+"）", roster), true
-	case attendance.NoticeKindPostponed, attendance.NoticeKindWeeklyAskDisabled:
-		return discord.Message{}, false
+	case attendance.NoticeKindWeeklyAskDisabled:
+		return renderWeeklyStop(p, roster)
 	default:
 		return discord.Message{}, false
 	}
 }
 
-func renderCancelledNotice(reason attendance.CancelReason, roster attendance.Roster) (discord.Message, bool) {
+func renderWeeklyStop(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
+	week, err := attendance.ParseWeekKey(p.WeekKey)
+	if err != nil || !isCanonicalSnowflake(string(p.ActorUserID)) || p.SessionID != "" || p.LegacyID != "" {
+		return discord.Message{}, false
+	}
+	mentions := discord.MentionNone()
+	if _, ok := findMember(roster, p.ActorUserID); ok {
+		mentions = discord.MentionUsers(string(p.ActorUserID))
+	}
+	return discord.Message{
+		Content:  "🛑 " + week.String() + " の金曜自動募集はお休みです。手動募集は利用できます。（実行: <@" + string(p.ActorUserID) + ">）",
+		Mentions: mentions,
+	}, true
+}
+
+func renderCancelledNotice(p attendance.NoticePayload, roster attendance.Roster) (discord.Message, bool) {
 	var content string
-	switch reason {
+	switch p.CancelReason {
 	case attendance.CancelReasonDeadlineUnanswered:
 		content = "🛑 21:30 までに4人分の回答がそろわなかったため、今回はお流れです。"
 	case attendance.CancelReasonSaturdayCancelled:
@@ -52,6 +67,12 @@ func renderCancelledNotice(reason attendance.CancelReason, roster attendance.Ros
 		return discord.Message{}, false
 	default:
 		return discord.Message{}, false
+	}
+	if p.Kind == attendance.NoticeKindPostponed {
+		if p.CancelReason == attendance.CancelReasonSaturdayCancelled {
+			return discord.Message{}, false
+		}
+		return discord.Message{Content: content}, true
 	}
 	return rosterNotice(content, roster), true
 }

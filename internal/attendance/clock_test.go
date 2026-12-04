@@ -99,16 +99,34 @@ func TestDeadlineReminderAndNextFridayAsk(t *testing.T) {
 	if got := attendance.NextFridayAsk(beforeFri8); !got.Equal(atFri8) {
 		t.Fatalf("NextFridayAsk(Fri 07:59:59) = %v, want %v", got, atFri8)
 	}
+
+	windowCases := []struct {
+		name string
+		at   time.Time
+		want bool
+	}{
+		{"Thursday night", time.Date(2026, time.April, 23, 23, 59, 59, 0, attendance.JST), false},
+		{"Friday just before open", atFri8.Add(-time.Nanosecond), false},
+		{"Friday at open", atFri8, true},
+		{"Friday midday", time.Date(2026, time.April, 24, 12, 0, 0, 0, attendance.JST), true},
+		{"Friday just before deadline", deadline.Add(-time.Nanosecond), true},
+		{"Friday at deadline", deadline, false},
+		{"Saturday morning", time.Date(2026, time.April, 25, 8, 0, 0, 0, attendance.JST), false},
+	}
+	for _, tc := range windowCases {
+		if got := attendance.InWeeklyAskWindow(tc.at.UTC()); got != tc.want {
+			t.Errorf("InWeeklyAskWindow(%s = %v) = %t, want %t", tc.name, tc.at, got, tc.want)
+		}
+	}
 }
 
 func TestNoticePayloadAndNonce(t *testing.T) {
 	t.Parallel()
 
 	p := attendance.NoticePayload{
-		Kind:       attendance.NoticeKindAsk,
-		SessionID:  "00000000-0000-4000-8000-000000000001",
-		LegacyID:   "00000000-0000-4000-8000-000000000001",
-		MentionAll: true,
+		Kind:      attendance.NoticeKindAsk,
+		SessionID: "00000000-0000-4000-8000-000000000001",
+		LegacyID:  "00000000-0000-4000-8000-000000000002",
 	}
 	raw, hash, err := p.MarshalPayload()
 	if err != nil {
@@ -116,6 +134,17 @@ func TestNoticePayloadAndNonce(t *testing.T) {
 	}
 	if raw == "" || len(hash) != 64 {
 		t.Fatalf("unexpected payload (%q) or hash len (%d)", raw, len(hash))
+	}
+	if got, want := p.DedupeKey(), "00000000-0000-4000-8000-000000000002:ask"; got != want {
+		t.Fatalf("migrated DedupeKey = %q, want %q", got, want)
+	}
+	p.LegacyID = ""
+	if got, want := p.DedupeKey(), "00000000-0000-4000-8000-000000000001:ask"; got != want {
+		t.Fatalf("canonical DedupeKey = %q, want %q", got, want)
+	}
+	weekly := attendance.NoticePayload{Kind: attendance.NoticeKindWeeklyAskDisabled, WeekKey: "2026-W48"}
+	if got, want := weekly.DedupeKey(), "2026-W48:weekly_ask_disabled"; got != want {
+		t.Fatalf("weekly DedupeKey = %q, want %q", got, want)
 	}
 
 	nonce := attendance.DiscordNonce("att_0001777000000000000_000_deadbeef")
