@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,7 +92,7 @@ func TestMarshalPayloadRoundTripsAndHashesItsText(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &got); err != nil {
 			t.Fatalf("case %d: payload %s does not decode: %v", i, raw, err)
 		}
-		if !sameNoticePayload(got, want) {
+		if !sameFields(got, want) {
 			t.Fatalf("case %d: payload %s decodes to %+v, want %+v", i, raw, got, want)
 		}
 		sum := sha256.Sum256([]byte(raw))
@@ -151,16 +150,6 @@ func randomNoticePayload(rng *rand.Rand) attendance.NoticePayload {
 		})
 	}
 	return p
-}
-
-// sameNoticePayload compares StartAt as an instant, since JSON keeps the
-// offset but not the *time.Location, and every other field exactly.
-func sameNoticePayload(a, b attendance.NoticePayload) bool {
-	if (a.StartAt == nil) != (b.StartAt == nil) || (a.StartAt != nil && !a.StartAt.Equal(*b.StartAt)) {
-		return false
-	}
-	a.StartAt, b.StartAt = nil, nil
-	return reflect.DeepEqual(a, b)
 }
 
 func randomUUID(rng *rand.Rand) string {
