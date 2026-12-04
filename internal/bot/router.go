@@ -118,8 +118,8 @@ func (r *router) deferredReply(ctx context.Context, in discord.Interaction) *dis
 		case ui.CommandCancel:
 			return new(r.previewCancel(ctx, in))
 		case ui.CommandAsk:
-			return r.commandMessage(ctx, in, ui.CommandOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-				return r.engine.store.Ask(txCtx, now, r.opts.ChannelID)
+			return r.commandMessage(ctx, in, ui.CommandOutcomeMessage, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+				return store.Ask(ctx, now, r.opts.ChannelID)
 			})
 		case ui.CommandCancelWeek:
 			return new(r.previewCancelWeek(ctx, in))
@@ -146,8 +146,8 @@ func (r *router) handleButton(ctx context.Context, in discord.Interaction, actio
 			return new(r.previewAbsent(ctx, in, id))
 		}
 		answer := attendance.AnswerInput{SessionLegacyID: id, MessageID: in.MessageID, Actor: actor, Choice: action.Choice}
-		kind, errMsg := r.runCommand(ctx, in, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-			return r.engine.store.Answer(txCtx, now, answer)
+		kind, errMsg := r.runCommand(ctx, in, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+			return store.Answer(ctx, now, answer)
 		})
 		if errMsg != nil {
 			return errMsg
@@ -157,16 +157,16 @@ func (r *router) handleButton(ctx context.Context, in discord.Interaction, actio
 		}
 		return new(ui.CommandOutcomeMessage(kind))
 	case ui.CustomActionAskAbsent:
-		return r.commandMessage(ctx, in, ui.AbsentOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-			return r.engine.store.ConfirmAbsent(txCtx, now, attendance.ConfirmAbsentInput{SessionLegacyID: id, Actor: actor})
+		return r.commandMessage(ctx, in, ui.AbsentOutcomeMessage, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+			return store.ConfirmAbsent(ctx, now, attendance.ConfirmAbsentInput{SessionLegacyID: id, Actor: actor})
 		})
 	case ui.CustomActionCancel:
-		return r.commandMessage(ctx, in, ui.CancelOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-			return r.engine.store.ConfirmCancel(txCtx, now, attendance.ConfirmCancelInput{SessionLegacyID: id, Actor: actor})
+		return r.commandMessage(ctx, in, ui.CancelOutcomeMessage, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+			return store.ConfirmCancel(ctx, now, attendance.ConfirmCancelInput{SessionLegacyID: id, Actor: actor})
 		})
 	case ui.CustomActionCancelWeek:
-		return r.commandMessage(ctx, in, ui.CancelWeekOutcomeMessage, func(txCtx context.Context, now time.Time) (attendance.CommandOutcome, error) {
-			return r.engine.store.ConfirmCancelWeek(txCtx, now, attendance.ConfirmCancelWeekInput{WeekKey: action.WeekKey, Actor: actor})
+		return r.commandMessage(ctx, in, ui.CancelWeekOutcomeMessage, func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error) {
+			return store.ConfirmCancelWeek(ctx, now, attendance.ConfirmCancelWeekInput{WeekKey: action.WeekKey, Actor: actor})
 		})
 	default:
 		return new(r.rejection(ctx, in, ui.RejectInvalidButton))
@@ -230,17 +230,17 @@ func (r *router) previewCancelWeek(ctx context.Context, in discord.Interaction) 
 }
 
 func (r *router) commandMessage(ctx context.Context, in discord.Interaction, render func(attendance.OutcomeKind) discord.Message,
-	exec func(context.Context, time.Time) (attendance.CommandOutcome, error),
+	cmd writeCommand,
 ) *discord.Message {
-	kind, errMsg := r.runCommand(ctx, in, exec)
+	kind, errMsg := r.runCommand(ctx, in, cmd)
 	if errMsg != nil {
 		return errMsg
 	}
 	return new(render(kind))
 }
 
-func (r *router) runCommand(ctx context.Context, in discord.Interaction, exec func(context.Context, time.Time) (attendance.CommandOutcome, error)) (attendance.OutcomeKind, *discord.Message) {
-	result, queued, draining := r.engine.Enqueue(exec)
+func (r *router) runCommand(ctx context.Context, in discord.Interaction, cmd writeCommand) (attendance.OutcomeKind, *discord.Message) {
+	result, queued, draining := r.engine.Enqueue(cmd)
 	if draining {
 		return "", new(ui.TryAgainLaterMessage())
 	}

@@ -170,7 +170,7 @@ func TestEngineBindsSentRecruitmentBeforeQueuedCancellation(t *testing.T) {
 			LoopBackoffMax:         10 * time.Millisecond,
 		})
 		e.pending = &attendance.DeliveryConfirm{NotificationID: "sent-ask", SessionID: testSessionID, MessageID: "1", IsInitialAsk: true}
-		reply, _, _ := e.Enqueue(func(context.Context, time.Time) (attendance.CommandOutcome, error) {
+		reply, _, _ := e.Enqueue(func(context.Context, EngineStore, time.Time) (attendance.CommandOutcome, error) {
 			if !bound {
 				return attendance.CommandOutcome{}, errors.New("cancel overtook the pending delivery confirmation")
 			}

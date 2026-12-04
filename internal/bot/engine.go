@@ -16,9 +16,14 @@ type commandReply struct {
 	err        error
 }
 
+// writeCommand is one state change run on the engine's single write loop at
+// the snapshot time now. The engine passes its own store, so no caller can
+// write to the store outside that loop.
+type writeCommand func(ctx context.Context, store EngineStore, now time.Time) (attendance.CommandOutcome, error)
+
 type engineCommand struct {
 	deadline time.Time
-	exec     func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error)
+	exec     writeCommand
 	replyCh  chan commandReply
 }
 
@@ -82,9 +87,7 @@ func (e *engine) Health() (consecutiveFailures int64, lastSuccess time.Time) {
 // Enqueue submits a write command without blocking. The reply arrives on
 // replies when queued is true. Otherwise draining tells a stopping engine
 // apart from a full queue.
-func (e *engine) Enqueue(
-	exec func(ctx context.Context, now time.Time) (attendance.CommandOutcome, error),
-) (replies <-chan commandReply, queued, draining bool) {
+func (e *engine) Enqueue(exec writeCommand) (replies <-chan commandReply, queued, draining bool) {
 	replyCh := make(chan commandReply, 1)
 	cmd := engineCommand{
 		deadline: e.opts.Clock().Add(e.opts.CommandEnqueueDeadline),
@@ -272,7 +275,7 @@ func (e *engine) runSingleCommand(workCtx context.Context, cmd engineCommand) {
 		sendNonBlocking(cmd.replyCh, commandReply{busy: true})
 		return
 	}
-	out, err := cmd.exec(workCtx, now)
+	out, err := cmd.exec(workCtx, e.store, now)
 	// Per docs/contracts.md: request scheduler wake-up BEFORE public message editing.
 	if err != nil || out.Kind == attendance.OutcomeAccepted {
 		e.Wake()
