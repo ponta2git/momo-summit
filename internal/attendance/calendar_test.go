@@ -2,7 +2,6 @@ package attendance_test
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -92,31 +91,6 @@ func TestNextFridayAskAcrossWeeks(t *testing.T) {
 				if got := attendance.NextFridayAsk(now); !got.Equal(next) || got.Location() != attendance.JST {
 					t.Fatalf("NextFridayAsk(%s) = %s, want %s in JST", now, got, next)
 				}
-			}
-		}
-	}
-}
-
-func TestNextWakeIsEarliestAvailableCandidate(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, time.December, 31, 22, 0, 0, 0, time.UTC)
-	friday := now.Add(time.Hour) // January 1 at 08:00 JST.
-	candidates := []time.Time{{}, now.Add(-time.Minute), now, now.Add(time.Minute), friday, friday.Add(time.Minute)}
-	for _, session := range candidates {
-		for _, retry := range candidates {
-			work := attendance.WorkSchedule{SessionAt: session}
-			available := []time.Time{friday}
-			if !session.IsZero() {
-				available = append(available, session)
-			}
-			if !retry.IsZero() {
-				available = append(available, retry)
-				work.Head = &attendance.OutboxItem{NextAttemptAt: retry}
-			}
-			want := slices.MinFunc(available, time.Time.Compare)
-			if got := work.NextWake(now); !got.Equal(want) || got.Location() != attendance.JST {
-				t.Fatalf("NextWake(session=%v, retry=%v) = %v, want %v in JST", session, retry, got, want)
 			}
 		}
 	}

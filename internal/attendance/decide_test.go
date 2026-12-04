@@ -8,15 +8,6 @@ import (
 	"momo-summit/internal/attendance"
 )
 
-func fourMembers() attendance.Roster {
-	return attendance.Roster{Members: []attendance.Member{
-		{UserID: "1", Index: 0},
-		{UserID: "2", Index: 1},
-		{UserID: "3", Index: 2},
-		{UserID: "4", Index: 3},
-	}}
-}
-
 func TestStartSlot(t *testing.T) {
 	t.Parallel()
 
@@ -282,18 +273,9 @@ func TestWeeklyScheduleCheckCancelWeek(t *testing.T) {
 
 func TestSessionCloseAbsentAndCancel(t *testing.T) {
 	t.Parallel()
-	friday, err := attendance.ParseDate("2027-12-31") // Year boundary: 2027-W52 -> 2028-01-01
-	if err != nil {
-		t.Fatal(err)
-	}
-	saturday, err := attendance.ParseDate("2026-11-28")
-	if err != nil {
-		t.Fatal(err)
-	}
-	parentWeek, err := attendance.ParseWeekKey("2027-W51") // Distinct from calendar week to verify inheritance.
-	if err != nil {
-		t.Fatal(err)
-	}
+	friday := mustDate(t, "2027-12-31") // Year boundary: 2027-W52 -> 2028-01-01
+	saturday := mustDate(t, "2026-11-28")
+	parentWeek := mustWeekKey(t, "2027-W51") // Distinct from calendar week to verify inheritance.
 	const (
 		canonicalID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
 		migratedID  = "22222222-3333-4444-8555-666666666666"
@@ -380,10 +362,7 @@ func TestSessionCloseAbsentAndCancel(t *testing.T) {
 func TestSettleDueBoundaries(t *testing.T) {
 	t.Parallel()
 	roster := fourMembers()
-	date, err := attendance.ParseDate("2026-11-27")
-	if err != nil {
-		t.Fatal(err)
-	}
+	date := mustDate(t, "2026-11-27")
 	const sessionID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
 	const asking, decided, completed = attendance.StatusAsking, attendance.StatusDecided, attendance.StatusCompleted
 	const decisionPost, reminderPost, cancelPost = attendance.NoticeKindDecided, attendance.NoticeKindReminder, attendance.NoticeKindCancelled
@@ -461,14 +440,7 @@ func TestSettleDueBoundaries(t *testing.T) {
 func TestSettleDueExhaustive(t *testing.T) {
 	t.Parallel()
 	roster := fourMembers()
-	friday, err := attendance.ParseDate("2026-11-27")
-	if err != nil {
-		t.Fatal(err)
-	}
-	saturday, err := attendance.ParseDate("2026-11-28")
-	if err != nil {
-		t.Fatal(err)
-	}
+	friday, saturday := mustDate(t, "2026-11-27"), mustDate(t, "2026-11-28")
 	const sessionID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
 	const legacyID = "22222222-3333-4444-8555-666666666666"
 
@@ -635,10 +607,7 @@ func TestSettleDueExhaustive(t *testing.T) {
 
 func TestSettleDueParticipantResolution(t *testing.T) {
 	t.Parallel()
-	date, err := attendance.ParseDate("2026-11-27")
-	if err != nil {
-		t.Fatal(err)
-	}
+	date := mustDate(t, "2026-11-27")
 	start := date.AtTime(22, 0)
 	reminder := date.AtTime(21, 45)
 	// Intentionally non-alphabetical user IDs to verify roster order is kept.
