@@ -257,6 +257,5 @@ const (
 
 // DeliveryConfirmOutcome reports the outcome of CompleteDelivery.
 type DeliveryConfirmOutcome struct {
-	Kind           DeliveryConfirmKind
-	DirtySessionID SessionID
+	Kind DeliveryConfirmKind
 }
