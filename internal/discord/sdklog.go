@@ -19,9 +19,10 @@ var allowedSDKLogKeys = map[string]struct{}{
 
 // NewSDKLogger wraps base with an allowlist slog.Handler that strips sensitive
 // SDK attributes (including err, body, endpoint, url, token, authorization).
+// A nil base is filtered the same way around slog.Default().
 func NewSDKLogger(base *slog.Logger) *slog.Logger {
 	if base == nil {
-		return slog.Default()
+		base = slog.Default()
 	}
 	return slog.New(&allowlistHandler{
 		next: base.With(slog.String("component", "discord_sdk")).Handler(),

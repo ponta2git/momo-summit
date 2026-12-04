@@ -2,6 +2,7 @@ package discord
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -23,13 +24,15 @@ type Client struct {
 	ackRest    rest.Rest
 	normalRest rest.Rest
 	limiter    *IdentifyRateLimiter
+	sdkLog     *slog.Logger
 
 	gwMu sync.Mutex
 	gw   gateway.Gateway
 }
 
 // NewClient constructs a Discord Client with separated ack/normal REST clients,
-// default deny-all allowed_mentions, and a sanitized SDK slog logger.
+// default deny-all allowed_mentions, and a sanitized SDK slog logger. A nil
+// opts.Logger means slog.Default().
 func NewClient(opts Options) (*Client, error) {
 	return newClient(opts, nil)
 }
@@ -50,6 +53,9 @@ func newClient(opts Options, transport http.RoundTripper) (*Client, error) {
 		allowlist[id] = struct{}{}
 	}
 
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
 	sdkLog := NewSDKLogger(opts.Logger)
 	deny := denyAllAllowedMentions()
 
@@ -81,6 +87,7 @@ func newClient(opts Options, transport http.RoundTripper) (*Client, error) {
 		ackRest:         newREST(opts.AckTimeout),
 		normalRest:      newREST(opts.SendTimeout),
 		limiter:         NewIdentifyRateLimiter(opts.IdentifyMinInterval, opts.IdentifyMaxPer24h, nil),
+		sdkLog:          sdkLog,
 	}, nil
 }
 
@@ -125,13 +132,11 @@ func (c *Client) SyncCommands(ctx context.Context, appID string, defs []CommandD
 // slash command and button interaction to onEvent, and reports fatal close
 // codes via onFatalClose (including errors returned directly by Open).
 func (c *Client) OpenGateway(ctx context.Context, onEvent EventHandler, onFatalClose func(error)) error {
-	sdkLog := NewSDKLogger(c.opts.Logger)
-
 	gw := gateway.New(
 		c.opts.Token,
 		c.interactionEventHandler(ctx, onEvent),
 		gateway.WithIntents(gateway.IntentGuilds),
-		gateway.WithLogger(sdkLog),
+		gateway.WithLogger(c.sdkLog),
 		gateway.WithIdentifyRateLimiter(c.limiter),
 		gateway.WithCloseHandler(func(_ gateway.Gateway, err error, reconnect bool) {
 			if reconnect {
