@@ -59,14 +59,33 @@ type EngineStore interface {
 	FailDelivery(ctx context.Context, now time.Time, in attendance.DeliveryFailure) error
 }
 
-// DiscordClient defines the minimal Discord operations consumed by Bot.
+// DiscordClient supplies Bot's Discord operations at assembly time. Each
+// worker receives only the operations it owns.
 type DiscordClient interface {
+	gatewayControl
+	channelSender
+	channelEditor
+	interactionResponder
+}
+
+type gatewayControl interface {
 	SyncCommands(ctx context.Context, appID string, defs []discord.CommandDef) error
 	OpenGateway(ctx context.Context, onEvent discord.EventHandler, onFatalClose func(error)) error
 	StopIdentify(ctx context.Context)
 	CloseGateway(ctx context.Context)
+}
+
+// Only the outbox delivery loop can create a public post.
+type channelSender interface {
 	SendChannelMessage(ctx context.Context, msg discord.Message) (string, error)
+}
+
+// Only the renderer can edit a public post from its persisted state.
+type channelEditor interface {
 	EditChannelMessage(ctx context.Context, messageID string, msg discord.Message) error
+}
+
+type interactionResponder interface {
 	DeferUpdate(ctx context.Context, in discord.Interaction) error
 	DeferReplyEphemeral(ctx context.Context, in discord.Interaction) error
 	ReplyEphemeral(ctx context.Context, in discord.Interaction, msg discord.Message) error

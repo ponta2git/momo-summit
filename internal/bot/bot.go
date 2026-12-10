@@ -18,7 +18,7 @@ type Bot struct {
 	engine *engine
 	rend   *renderer
 	router *router
-	dc     DiscordClient
+	dc     gatewayControl
 	opts   Options
 	phase  atomicPhase
 	log    *slog.Logger
@@ -81,7 +81,7 @@ func (b *Bot) Run(signalCtx context.Context, startupTargets []attendance.Session
 
 	// Start renderer and engine before opening Gateway so overdue deadlines and
 	// outbox delivery proceed independently of Gateway availability.
-	go b.rend.Run(workCtx, stopCh)
+	go b.rend.Run(workCtx, stopCh, b.engine.Done())
 	go b.engine.Run(workCtx, func() {
 		if b.phase.CompareAndSwap(phaseStarting, phaseReady) {
 			b.log.InfoContext(workCtx, "bot ready")

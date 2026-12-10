@@ -11,6 +11,30 @@ import (
 	"momo-summit/internal/fieldtest"
 )
 
+func BenchmarkFourTimedAnswers(b *testing.B) {
+	roster := fourMembers()
+	date := attendance.DateFromTime(time.Date(2026, time.November, 26, 0, 0, 0, 0, attendance.JST))
+	deadline := attendance.DeadlineOf(date)
+	view := attendance.SessionView{Session: attendance.Session{
+		CandidateDate: date, DeadlineAt: deadline, Status: attendance.StatusAsking,
+	}}
+	for _, member := range roster.Members {
+		view.Responses = append(view.Responses, attendance.Response{MemberID: member.UserID, Choice: attendance.ChoiceT2230})
+	}
+	b.Run("preview", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, _ = attendance.StartSlot(roster, view.Responses)
+		}
+	})
+	b.Run("deadline", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, _ = view.SettleDue(deadline, roster)
+		}
+	})
+}
+
 func TestStartSlot(t *testing.T) {
 	t.Parallel()
 
@@ -75,6 +99,10 @@ func TestStartSlot(t *testing.T) {
 
 	if _, ok := attendance.StartSlot(attendance.Roster{}, nil); ok {
 		t.Error("StartSlot with an empty roster must not decide a slot")
+	}
+	partial := attendance.Roster{Members: roster.Members[:3]}
+	if _, ok := attendance.StartSlot(partial, answers(attendance.ChoiceT2200, attendance.ChoiceT2200, attendance.ChoiceT2200)); ok {
+		t.Error("three members cannot determine a four-person start time")
 	}
 }
 

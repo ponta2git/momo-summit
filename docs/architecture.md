@@ -54,6 +54,7 @@ attendance ──► (stdlib ONLY)
 ### 境界ルールと静的強制
 
 - **呼び出し側定義の小さなインターフェース**: `internal/bot` が必要最小限の永続化・Discord インターフェースを定義し、アダプタ側が暗黙的に満たす。
+- **Discord 操作の所有者**: Bot の組立時に、Gateway 制御、Interaction 応答、公開投稿の新規送信、既存投稿の編集をそれぞれの担当へ渡す。ルーターの Discord インターフェースには Interaction 応答だけを公開する。新規投稿は outbox の送達確定と組にできる書込みループへ、公開編集は最新の永続状態を読む再描画処理へ集約する。
 - **設定の非伝播**: 各パッケージが独立した `Options` を定義し、`main` が設定を詰め替えることで `internal/config` への依存拡散を防ぐ。
 - **静的検査による保護（[.golangci.yml](../.golangci.yml)）**:
   - `depguard` で上図の禁止 import（`attendance` の外部/内部 import 禁止、`postgres` から `discord`/`ui`/`bot`/`config` 禁止、`bot` から `postgres`/`config` 禁止等）を検査する。
@@ -128,7 +129,7 @@ Interaction の受付順・検証順は [contracts.md](./contracts.md#interactio
 停止合図と処理中完了用の context を分離し、Fly の `kill_timeout`（[fly.toml](../fly.toml)）より短い総予算（[internal/config/tuning.go](../internal/config/tuning.go)）で段階的に閉じる。
 
 1. **受付停止**: 状態をドレイン中へ遷移させ、待機中 Identify を解除し、新規配送と新規業務処理の開始を止める。
-2. **通常ドレイン**: 実行中の 1 単位（送信成功済み未確定 1 件の最終確定試行を含む）・再描画の最終 1 周・実行中ハンドラの完了を待つ。書込みループと再描画の停止までは届く Interaction に再試行を案内し、未着手キューにも再起動中を返す。
+2. **通常ドレイン**: 書込みループが実行中の 1 単位と送信成功済み通知の最終確定試行を終えてから、再描画の最終 1 周を行う。この順序により、停止合図の後に commit した募集も最終描画に含まれる。実行中のハンドラの完了を待ち、書込みループと再描画の停止までは届く Interaction に再試行を案内する。未着手キューにも再起動中を返す。
 3. **強制収束**: 通常ドレイン超過時は処理中 context をキャンセルし、短い猶予だけ待つ。
 4. **接続解放と終了**: Gateway 切断と DB クローズをそれぞれ有限上限付きで実行し、signal 経路なら 0、致命エラー経路なら該当非 0 コードを返す。
 

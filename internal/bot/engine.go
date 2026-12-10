@@ -40,7 +40,7 @@ type engineCommand struct {
 
 type engine struct {
 	store    EngineStore
-	dc       DiscordClient
+	dc       channelSender
 	renderer *renderer
 	opts     Options
 	log      *slog.Logger
@@ -58,7 +58,7 @@ type engine struct {
 	lastSuccessUnixNano atomic.Int64
 }
 
-func newEngine(store EngineStore, dc DiscordClient, rend *renderer, opts Options) *engine {
+func newEngine(store EngineStore, dc channelSender, rend *renderer, opts Options) *engine {
 	capSize := opts.CommandQueueCap
 	if capSize < 1 {
 		capSize = 16

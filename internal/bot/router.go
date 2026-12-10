@@ -17,13 +17,13 @@ import (
 type router struct {
 	reads  ReadStore
 	engine *engine
-	dc     DiscordClient
+	dc     interactionResponder
 	opts   Options
 	phase  *atomicPhase
 	log    *slog.Logger
 }
 
-func newRouter(reads ReadStore, eng *engine, dc DiscordClient, phase *atomicPhase, opts Options) *router {
+func newRouter(reads ReadStore, eng *engine, dc interactionResponder, phase *atomicPhase, opts Options) *router {
 	return &router{
 		reads:  reads,
 		engine: eng,
