@@ -22,7 +22,7 @@ const (
 
 type renderer struct {
 	reads        ReadStore
-	dc           DiscordClient
+	dc           channelEditor
 	roster       attendance.Roster
 	sendTimeout  time.Duration
 	maxRetrySpan time.Duration
@@ -35,7 +35,7 @@ type renderer struct {
 	done     chan struct{}
 }
 
-func newRenderer(reads ReadStore, dc DiscordClient, opts Options) *renderer {
+func newRenderer(reads ReadStore, dc channelEditor, opts Options) *renderer {
 	return &renderer{
 		reads:        reads,
 		dc:           dc,
@@ -73,19 +73,17 @@ func (r *renderer) Done() <-chan struct{} {
 	return r.done
 }
 
-func (r *renderer) Run(workCtx context.Context, stopCh <-chan struct{}) {
+func (r *renderer) Run(workCtx context.Context, stopCh, writerDone <-chan struct{}) {
 	defer close(r.done)
 
 	retryTimer := time.NewTimer(time.Hour)
 	retryTimer.Stop()
 	defer retryTimer.Stop()
 
-	for {
+	for !isClosed(stopCh) {
 		select {
 		case <-stopCh:
-			// Flush current dirty set at most once during drain.
-			r.flushOnce(workCtx, true)
-			return
+			continue
 		case <-r.notifyCh:
 		case <-retryTimer.C:
 		}
@@ -96,6 +94,14 @@ func (r *renderer) Run(workCtx context.Context, stopCh <-chan struct{}) {
 			retryTimer.Stop()
 		}
 	}
+
+	// The last in-flight transaction can mark a session dirty after stopCh
+	// closes. Flush once the writer has published all its redraw requests.
+	select {
+	case <-writerDone:
+		r.flushOnce(workCtx, true)
+	case <-workCtx.Done():
+	}
 }
 
 type renderRetry struct {
@@ -105,11 +111,6 @@ type renderRetry struct {
 }
 
 func (r *renderer) flushOnce(ctx context.Context, draining bool) {
-	defer func() {
-		if rec := recover(); rec != nil {
-			r.log.ErrorContext(ctx, "renderer panic recovered")
-		}
-	}()
 	for id, retry := range r.takeDue(r.now(), draining) {
 		err := r.renderOne(ctx, id)
 		if err == nil {
@@ -166,7 +167,13 @@ func (r *renderer) nextRetry() time.Time {
 	return next
 }
 
-func (r *renderer) renderOne(workCtx context.Context, id attendance.SessionID) error {
+func (r *renderer) renderOne(workCtx context.Context, id attendance.SessionID) (err error) {
+	// Keep an adapter or rendering panic within this session's retry budget.
+	defer func() {
+		if recover() != nil {
+			err = errors.New("public message render panicked")
+		}
+	}()
 	view, ok, err := r.reads.LoadSessionView(workCtx, id)
 	if err != nil || !ok || view.Session.AskMessageID == "" {
 		return err

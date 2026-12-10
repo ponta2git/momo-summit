@@ -38,16 +38,31 @@ func MemberChoice(responses []Response, member MemberID) Choice {
 // StartSlot returns the latest chosen time once every roster member has
 // answered with a time slot. An absent or unanswered member has no slot.
 func StartSlot(roster Roster, responses []Response) (Slot, bool) {
+	slot, _ := agreeOnStart(roster, responses)
+	return slot, slot != ""
+}
+
+type rosterAnswers [FixedMemberCount]NoticeParticipant
+
+// agreeOnStart returns the common start and its answers in roster order.
+// An empty slot means a complete set of timed answers was unavailable.
+func agreeOnStart(roster Roster, responses []Response) (Slot, rosterAnswers) {
+	if len(roster.Members) != FixedMemberCount {
+		return "", rosterAnswers{}
+	}
 	var latest Slot
-	for _, m := range roster.Members {
-		slot, ok := MemberChoice(responses, m.UserID).Slot()
+	var answers rosterAnswers
+	for i, m := range roster.Members {
+		choice := MemberChoice(responses, m.UserID)
+		slot, ok := choice.Slot()
 		if !ok {
-			return "", false
+			return "", rosterAnswers{}
 		}
 		// Valid slots use zero-padded 24-hour HH:MM and sort chronologically.
 		latest = max(latest, slot)
+		answers[i] = NoticeParticipant{MemberID: m.UserID, Choice: choice}
 	}
-	return latest, latest != ""
+	return latest, answers
 }
 
 // CheckAsking checks the shared cutoff for answers and confirmed absences.
@@ -137,14 +152,14 @@ func (v SessionView) SettleDue(now time.Time, roster Roster) (DueTransition, boo
 // postponed otherwise. A start too close for the reminder completes it at once.
 func (v SessionView) settleDeadline(now time.Time, roster Roster) DueTransition {
 	s := v.Session
-	participants, ok := rosterParticipants(v.Responses, roster)
-	slot, slotOK := StartSlot(roster, v.Responses)
-	if !ok || !slotOK {
+	slot, answers := agreeOnStart(roster, v.Responses)
+	if slot == "" {
 		closed, notice := s.closeCancelled(now, CancelReasonDeadlineUnanswered)
 		return DueTransition{Session: closed, Notice: &notice}
 	}
-	s.DecidedStartAt = new(StartTimeOf(s.CandidateDate, slot))
-	s.ReminderAt = new(ReminderOf(s.CandidateDate, slot))
+	start, reminder := EventTimes(s.CandidateDate, slot)
+	s.DecidedStartAt, s.ReminderAt = &start, &reminder
+	participants := answers[:]
 	s.Status = StatusDecided
 	var held []MemberID
 	if s.ReminderAt.Sub(now) < ReminderOmitThreshold {
@@ -161,14 +176,16 @@ func (v SessionView) settleDeadline(now time.Time, roster Roster) DueTransition 
 // who held it. The reminder is sent only while the start is still ahead.
 func (v SessionView) settleReminder(now time.Time, roster Roster) (DueTransition, bool) {
 	s := v.Session
-	participants, ok := rosterParticipants(v.Responses, roster)
-	if !ok {
+	slot, answers := agreeOnStart(roster, v.Responses)
+	participants := answers[:]
+	if slot == "" {
 		// Responses are frozen once ASKING closes; fall back to them if
 		// the configured roster changed before recovery.
+		var ok bool
 		participants, ok = frozenParticipants(v.Responses)
-	}
-	if !ok {
-		return DueTransition{}, false
+		if !ok {
+			return DueTransition{}, false
+		}
 	}
 	s.Status, s.ReminderSentAt = StatusCompleted, new(now)
 	held := participantIDs(participants)
@@ -239,23 +256,6 @@ func sessionNotice(s Session, kind NoticeKind) NoticePayload {
 		p.LegacyID = s.LegacyID
 	}
 	return p
-}
-
-// rosterParticipants returns all four configured roster members with their
-// time choices in roster order, ignoring any unrelated rows on migrated sessions.
-func rosterParticipants(responses []Response, roster Roster) ([]NoticeParticipant, bool) {
-	if len(roster.Members) != FixedMemberCount {
-		return nil, false
-	}
-	participants := make([]NoticeParticipant, 0, FixedMemberCount)
-	for _, m := range roster.Members {
-		choice := MemberChoice(responses, m.UserID)
-		if _, ok := choice.Slot(); !ok {
-			return nil, false
-		}
-		participants = append(participants, NoticeParticipant{MemberID: m.UserID, Choice: choice})
-	}
-	return participants, true
 }
 
 // frozenParticipants returns the four distinct timed responders persisted in

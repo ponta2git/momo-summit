@@ -103,21 +103,21 @@ func saveHeldEvent(ctx context.Context, tx *sql.Tx, now time.Time, session atten
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `
-INSERT INTO public.held_events (id, legacy_id, session_id, held_date_iso, start_at, created_at)
-VALUES ($1::uuid, $1::text, $2::uuid, $3::date, $4::timestamptz, $5::timestamptz)`,
-		id, string(session.ID), session.CandidateDate.String(), session.DecidedStartAt, now)
-	if err != nil {
-		return err
-	}
 	userIDs := make([]string, len(participants))
 	for i, memberID := range participants {
 		userIDs[i] = string(memberID)
 	}
 	n, err := execRowsAffected(ctx, tx, `
+WITH event AS (
+    INSERT INTO public.held_events (id, legacy_id, session_id, held_date_iso, start_at, created_at)
+    VALUES ($1::uuid, $1::text, $2::uuid, $3::date, $4::timestamptz, $5::timestamptz)
+    RETURNING id, created_at
+)
 INSERT INTO public.held_event_participants (held_event_id, member_id, created_at)
-SELECT $1::uuid, id, $3::timestamptz FROM public.members WHERE user_id = ANY($2::text[])`,
-		id, userIDs, now)
+SELECT event.id, m.id, event.created_at
+  FROM event CROSS JOIN public.members AS m
+ WHERE m.user_id = ANY($6::text[])`,
+		id, string(session.ID), session.CandidateDate.String(), session.DecidedStartAt, now, userIDs)
 	if err == nil && n != attendance.FixedMemberCount {
 		return &Error{Op: "held_event_participant_count", Kind: ErrorKindInternal}
 	}

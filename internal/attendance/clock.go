@@ -127,15 +127,11 @@ func DeadlineOf(candidateDate Date) time.Time {
 	return candidateDate.AtTime(DeadlineHour, DeadlineMinute)
 }
 
-// StartTimeOf returns the JST start instant for candidateDate and startSlot.
-func StartTimeOf(candidateDate Date, slot Slot) time.Time {
+// EventTimes returns the JST start and its 15-minute-prior reminder.
+func EventTimes(candidateDate Date, slot Slot) (start, reminder time.Time) {
 	hour, minute := slot.Clock()
-	return candidateDate.AtTime(hour, minute)
-}
-
-// ReminderOf returns the 15-minute-prior reminder instant in JST.
-func ReminderOf(candidateDate Date, slot Slot) time.Time {
-	return StartTimeOf(candidateDate, slot).Add(-ReminderLead)
+	start = candidateDate.AtTime(hour, minute)
+	return start, start.Add(-ReminderLead)
 }
 
 // InWeeklyAskWindow reports whether Friday's recruitment can still be opened.

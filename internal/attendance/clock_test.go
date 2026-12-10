@@ -59,15 +59,19 @@ func TestWeekKeyISOYearBoundaries(t *testing.T) {
 	}
 }
 
-func TestDeadlineAndReminderOf(t *testing.T) {
+func TestDeadlineAndEventTimes(t *testing.T) {
 	t.Parallel()
 
 	fri := mustDate(t, "2026-04-24")
 	if got, want := attendance.DeadlineOf(fri), time.Date(2026, time.April, 24, 21, 30, 0, 0, attendance.JST); !got.Equal(want) {
 		t.Errorf("DeadlineOf = %v, want %v", got, want)
 	}
-	if got, want := attendance.ReminderOf(fri, attendance.Slot2300), time.Date(2026, time.April, 24, 22, 45, 0, 0, attendance.JST); !got.Equal(want) {
-		t.Errorf("ReminderOf = %v, want %v", got, want)
+	start, reminder := attendance.EventTimes(fri, attendance.Slot2300)
+	if want := time.Date(2026, time.April, 24, 23, 0, 0, 0, attendance.JST); !start.Equal(want) {
+		t.Errorf("start = %v, want %v", start, want)
+	}
+	if want := time.Date(2026, time.April, 24, 22, 45, 0, 0, attendance.JST); !reminder.Equal(want) {
+		t.Errorf("reminder = %v, want %v", reminder, want)
 	}
 }
 
