@@ -22,3 +22,51 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/verify.yml
+
+  deploy:
+    name: Deploy to Fly
+    needs: release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: fly-production
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Confirm production approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/production" |
+            jq -es 'any(.[].protection_rules[]?; .type == "required_reviewers" and (.reviewers | length) > 0)' >/dev/null || {
+              echo "::error::Configure required reviewers for the production environment."
+              exit 1
+            }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -es 'any(.[][]; .state == "approved" and any(.environments[]?; .name == "production"))' >/dev/null || {
+              echo "::error::This run needs an approved production deployment review."
+              exit 1
+            }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1
+        with:
+          version: 0.4.79
+      - name: Deploy and verify the approved digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_DIGEST: ${{ needs.release.outputs.image_digest }}
+          CUTOVER_WINDOW_CANDIDATE: ${{ secrets.CUTOVER_WINDOW_CANDIDATE }}
+          FLY_APP: ${{ secrets.FLY_APP }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: bash scripts/ci/deploy.sh

@@ -1,0 +1,255 @@
+# golangci-lint v2 の設定。使い方は docs/development.md。
+#
+# 版は tools/go.mod で固定し、go tool で動かす。版を上げたら、既定値や
+# linter の増減を確かめてからこの設定を見直す。
+version: "2"
+
+linters:
+  # 版を上げても linter が勝手に増えないよう、使うものを列挙する。
+  default: none
+  enable:
+    # 標準の構成。
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+
+    # 誤りを見つける。
+    - asasalint
+    # 識別子は ASCII にする。日本語の識別子は大文字で始められず、export できない。
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - containedctx
+    - durationcheck
+    - errchkjson
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - forcetypeassert
+    - gocheckcompilerdirectives
+    - gocritic
+    - gosec
+    - makezero
+    - musttag
+    - nilerr
+    - nilnesserr
+    - noctx
+    - reassign
+    - recvcheck
+    - rowserrcheck
+    - sqlclosecheck
+    - unparam
+
+    # 標準 library と Go の慣習に寄せる。
+    - errname
+    - exptostd
+    - mirror
+    - predeclared
+    - unconvert
+    - usestdlibvars
+    - usetesting
+
+    # テストの書き方。
+    - thelper
+    - tparallel
+
+    # このリポジトリの約束。
+    - depguard
+    - forbidigo
+    - gomoddirectives
+    - nolintlint
+    - sloglint
+
+  exclusions:
+    rules:
+      # time.Now の禁止は純粋ドメイン・UI・DB 層のみに適用し、時計の既定供給元（main / bot / discord）とテストでは許可する。
+      - path-except: (^|/)internal/(attendance|ui|postgres)/
+        linters:
+          - forbidigo
+        text: 時刻は境界から注入して単一スナップショットを保つ
+      - path: _test\.go$
+        linters:
+          - forbidigo
+        text: 時刻は境界から注入して単一スナップショットを保つ
+      # 決定的シード PBT は固定シードの math/rand/v2 PCG で入力を作る（docs/testing.md）。
+      # 再現性のための擬似乱数であり、秘密の生成には使わない。
+      - path: _test\.go$
+        linters:
+          - gosec
+        text: G404
+
+  settings:
+    depguard:
+      rules:
+        main:
+          deny:
+            - pkg: log$
+              desc: ログは log/slog の JSON で stdout に出す（docs/infrastructure.md）
+            - pkg: math/rand$
+              desc: math/rand/v2 を使う
+            - pkg: github.com/pkg/errors
+              desc: 標準の errors と fmt.Errorf の %w を使う
+        # パッケージ依存境界の根拠は docs/architecture.md を参照。
+        attendance_pure:
+          files:
+            - "**/internal/attendance/*.go"
+            - "!**/internal/attendance/*_test.go"
+          deny:
+            - pkg: momo-summit
+              desc: internal/attendance は純粋ドメインのため他内部パッケージを import しない
+            - pkg: github.com
+              desc: internal/attendance は標準ライブラリのみを使う
+            - pkg: golang.org
+              desc: internal/attendance は標準ライブラリのみを使う
+        config_isolated:
+          files:
+            - "**/internal/config/*.go"
+            - "!**/internal/config/*_test.go"
+          deny:
+            - pkg: momo-summit/internal
+              desc: internal/config は他の internal パッケージを import しない
+        discord_isolated:
+          files:
+            - "**/internal/discord/*.go"
+            - "!**/internal/discord/*_test.go"
+          deny:
+            - pkg: momo-summit/internal
+              desc: internal/discord は他の internal パッケージを import しない
+        postgres_boundary:
+          files:
+            - "**/internal/postgres/*.go"
+            - "!**/internal/postgres/*_test.go"
+          deny:
+            - pkg: momo-summit/internal/discord
+              desc: internal/postgres は Discord に依存しない（Tx 中 Discord I/O 禁止）
+            - pkg: momo-summit/internal/ui
+              desc: internal/postgres は UI に依存しない
+            - pkg: momo-summit/internal/bot
+              desc: internal/postgres は bot に依存しない
+            - pkg: momo-summit/internal/config
+              desc: internal/postgres は config に依存しない（Options で受ける）
+        ui_boundary:
+          files:
+            - "**/internal/ui/*.go"
+            - "!**/internal/ui/*_test.go"
+          deny:
+            - pkg: momo-summit/internal/postgres
+              desc: internal/ui は純粋表現層のため postgres に依存しない
+            - pkg: momo-summit/internal/bot
+              desc: internal/ui は bot に依存しない
+            - pkg: momo-summit/internal/config
+              desc: internal/ui は config に依存しない
+        bot_boundary:
+          files:
+            - "**/internal/bot/*.go"
+            - "!**/internal/bot/*_test.go"
+          deny:
+            - pkg: momo-summit/internal/postgres
+              desc: internal/bot は postgres を直接 import せず ports 経由で受ける
+            - pkg: momo-summit/internal/config
+              desc: internal/bot は config を直接 import せず Options 経由で受ける
+        test_support_only:
+          # テスト支援パッケージは testing を import するため、本番コードから使うとバイナリに入る。
+          files:
+            - $all
+            - "!$test"
+          deny:
+            - pkg: momo-summit/internal/postgres/pgtest
+              desc: 統合テスト用の pgtest は _test.go からだけ import する
+            - pkg: momo-summit/internal/fieldtest
+              desc: フィールド比較の fieldtest は _test.go からだけ import する
+
+    forbidigo:
+      forbid:
+        - pattern: ^(fmt\.Print(f|ln)?|print|println)$
+          msg: stdout は JSON のログだけにする。log/slog を使う
+        # 時刻・Transaction Pooler 制約の根拠は docs/architecture.md を参照。
+        - pattern: ^time\.(Local|LoadLocation)$
+          msg: 業務時刻は明示的な attendance.JST（time.FixedZone）を使う
+        - pattern: ^(database/)?sql\.(DB|Tx|Conn)\.Prepare(Context)?$
+          msg: Neon PgBouncer Transaction Pooler のため名前付き prepared statement は使わない
+        - pattern: ^time\.Now$
+          msg: 時刻は境界から注入して単一スナップショットを保つ
+      analyze-types: true
+
+    govet:
+      enable-all: true
+      disable:
+        # 読みやすさより省メモリを優先させる並べ替えは求めない。
+        - fieldalignment
+        # `if err := ...; err != nil` のような慣用の隠蔽まで報告される。
+        - shadow
+
+    gosec:
+      excludes:
+        # 戻り値の error の検査は errcheck に任せ、同じ指摘を重ねない。
+        - G104
+
+    gomoddirectives:
+      # 開発用の tool は tools/go.mod に置き、アプリの依存と混ぜない。
+      tool-forbidden: true
+
+    musttag:
+      # 設定の TOML は pelletier/go-toml/v2 で読む（docs/infrastructure.md）。
+      functions:
+        - name: github.com/pelletier/go-toml/v2.Unmarshal
+          tag: toml
+          arg-pos: 1
+        - name: (*github.com/pelletier/go-toml/v2.Decoder).Decode
+          tag: toml
+          arg-pos: 0
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    sloglint:
+      # context.Context が手元にあるときは InfoContext などを使う。
+      context: scope
+      static-msg: true
+      key-naming-case: snake
+      # JSONHandler が出力する組み込みの key と重ねない。
+      forbidden-keys:
+        - time
+        - level
+        - msg
+        - source
+
+    staticcheck:
+      # 既定で外れている命名（ST1003）、receiver 名（ST1016）、doc comment の
+      # 形（ST1020〜ST1022）も Go の慣習なので検査する。
+      checks:
+        - all
+        # internal の package にまで package comment を求めない。
+        - -ST1000
+
+    usestdlibvars:
+      # 日付は time.January などの定数と time.DateOnly などの layout で書く。
+      time-date-month: true
+      time-layout: true
+
+    usetesting:
+      # テストでは t.Context() を使う。
+      context-background: true
+      context-todo: true
+      os-temp-dir: true
+
+issues:
+  # linter ごとの件数と、同じ文面の件数に上限を設けない。
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      # module path に "." がないので、指定しないと標準 library と区別できない。
+      module-path: momo-summit
+    goimports:
+      # import は標準 library、外部、このリポジトリの順に分ける。
+      local-prefixes:
+        - momo-summit
