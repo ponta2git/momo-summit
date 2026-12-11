@@ -6,7 +6,7 @@ Fly.io と Neon を操作する手順をまとめる。構成と、その理由�
 
 - 本番の操作は、その操作を明示して依頼されたときだけ行う。ここに手順が載っていることは実行の許可ではない。
 - 対象の app 名はリポジトリに書いていない。shell 変数 `FLY_APP` に設定し、すべての `fly` コマンドに `-a "${FLY_APP:?}"` を付ける。未設定なら実行前に止まる。別の app の名前が入っていても止まらないので、操作の前に `private/` の記録と照合する。
-- **金 17:30〜土 01:00 JST は deploy、再起動、migration、secret の変更をしない。** 金曜の回答締切（21:30）の前から開催時間帯（22:00〜23:30 開始）の後までにあたり、この間に Bot が止まると募集の進行に直接響く。secret の漏洩が疑われるときだけ、この時間帯でも rotation を優先し、後で記録を残す。
+- **金 17:30〜土 01:00 JST は通常の deploy、再起動、migration、secret の変更を止める。** 金曜の回答締切（21:30）から開催時間帯にかかり、停止が募集の進行に響く。旧 Bot からの初回切替では、オーナーが時間帯を指定せず実行を許可した場合に限り、切替に必要な設定と検証済みの 1 候補に下記の例外を適用できる。secret の漏洩が疑われるときは rotation を優先し、記録を残す。
 - 実際の app 名、ID、接続先、secret の値、作業の記録は `private/` に置き、この文書や commit には書かない。Fly から secret の値は読み出せないので、戻す必要が生じたときに使えるのは `private/` に保管した値だけである。
 
 ## ブランチとリリース候補
@@ -54,7 +54,8 @@ deploy するのは、起動して Discord に接続したまま動き続ける�
    fly secrets set --stage SUMMIT_CONFIG_TOML=- -a "${FLY_APP:?}" < private/config/production.toml
    ```
 
-5. Actions の対象 run で `Release / Verify` の commit と digest を確認し、**Review deployments → production → Approve and deploy** を選ぶ。この承認で、その候補の Fly 配備を許可する。`Deploy to Fly` が同じ digest を Fly registry にコピーし、対象 commit の `fly.toml` で自動配備する。ジョブは配備の直前に禁止時間帯と最新の `main` を再確認する。時間帯で停止した場合は窓が明けてから失敗ジョブを再実行し、より新しい commit があればそちらの run を承認する。
+5. Actions の対象 run で `Release / Verify` の commit と digest を確認する。初回切替の時刻例外を使う場合は、配備の承認待ちの間に `production` Environment の secret `CUTOVER_WINDOW_CANDIDATE` に `<main の完全な commit SHA>@sha256:<検査済み manifest の digest 64 桁>` を設定する。配備ジョブはこの組が完全に一致する場合に限り禁止時間内の deploy と停止中 Machine の起動を許す。切替の完了・取りやめ時にこの secret を削除する。
+   旧版からの初回切替では、先に[旧 Bot を停止して出欠 0 件を確認](#旧-summit-からの切替)する。**Review deployments → production → Approve and deploy** で対象の候補を承認すると、`Deploy to Fly` が同じ digest を Fly registry にコピーし、対象 commit の `fly.toml` で配備する。配備直前にも最新の `main` と時間帯を照合する。通常の時間帯制限で停止した場合は窓が明けてから失敗ジョブを再実行し、新しい commit があれば新しい run を検証・承認する。
 
 6. CI は Machine が 1 台で、検査済み digest を使って `started` になったことを確認する。停止中だった Machine は、配備後も同じ ID で候補の digest になった場合に一度だけ起動する。Bot の機能は、今回の起動ログと Discord コマンドへの応答で確かめる。
 
@@ -135,5 +136,5 @@ Neon の instant restore（PITR）で、branch を過去の時点へ戻す。操
 - 旧 `summit` の image へ戻せるようにしておく間は、旧 `summit` が読む secret を消さない。設定の本文は別の名前（`SUMMIT_CONFIG_YAML`）なので、Go 版の `SUMMIT_CONFIG_TOML` と並べて置ける。
 - 旧 `summit` の image へ戻すときは、旧 `summit` のリポジトリの `fly.toml` を使う。起動 command と環境変数がそこにある。Go 版は起動時に Discord のスラッシュコマンド定義を上書き（`/cancel` を追加）するため、旧 `summit` へ切り戻した場合は旧 `summit` 側の手動コマンド同期手順を実行してコマンド定義を元に戻す。
 - 切替は**旧 Bot を停止したうえで**、進行中 4 状態（`ASKING` / `POSTPONE_VOTING` / `DECIDED` / `CANCELLED`）の Session と、`PENDING` / `IN_FLIGHT` / 未整理（`purged_at IS NULL`）の `FAILED` 出欠通知が 0 件であることを確認してから Go 版を起動する（旧 image へ切り戻す場合も同様に Go 版を停止して 0 件を確認してから旧 Bot を起動する。[contracts.md](./contracts.md#スキーマ前提と-id-互換性)）。
-- 旧 `summit` は、設定があれば `momo-result` からの通知を private network で受けている。切替の前に利用の有無を確認し、続けるなら Go 版に受付を実装して、送る側の接続先と token を揃えてから切り替える。受付のない間に送られた通知は失われる。
+- 結果通知は旧 Worker の送出を旧 `summit` で受け終えてから旧 Bot を停止し、保存済みの通知・部分ごとの送達状況を照合する。`momo-result` の新 Worker が `family = 'result'` の受付・Discord 配送を引き継いだ後、Go 版の出欠・募集を開始する。旧構成へ戻すときは新 Worker の結果配送を停止し、旧 Bot の受け口が稼働してから旧 Worker の送出を再開する。
 - 別の app として動かす場合も、旧 app の Bot が止まった後に上記の 0 件確認を行ってから Go 版を起動する。
