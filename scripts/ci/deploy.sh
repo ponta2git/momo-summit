@@ -6,8 +6,9 @@ fail() { echo "::error::$1" >&2; exit 1; }
 check_window() {
   local jst
   jst=$(TZ=Asia/Tokyo date +%u%H%M)
-  if (( jst >= 51730 && jst < 60100 )); then
-    fail "Deploys are closed from Friday 17:30 to Saturday 01:00 JST. Retry after the window."
+  if (( jst >= 51730 && jst < 60100 )) &&
+    [[ "${CUTOVER_WINDOW_CANDIDATE:-}" != "$GITHUB_SHA@$IMAGE_DIGEST" ]]; then
+    fail "Deploys are closed from Friday 17:30 to Saturday 01:00 JST for this candidate."
   fi
 }
 

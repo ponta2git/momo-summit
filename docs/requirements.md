@@ -9,7 +9,7 @@
 - Bot の投稿と操作の受付は、設定したサーバーの専用チャンネル 1 箇所に限定する。固定 4 名以外、または対象外のサーバー・チャンネルからの操作は受け付けず、副作用を起こさない（Discord 上は実行者だけに見える拒否を返す）。
 - 業務上の時刻はすべて JST（`Asia/Tokyo`）で扱う。期限は指定時刻に達した時点（以上）で到達とし、それより前（未満）を受付とする。
 - 募集時刻・締切・時刻枠・リマインド間隔などの仕様で決まった値はコードに持ち、環境ごとに変わる値（サーバー・チャンネル・固定 4 名）だけを設定で渡す（[infrastructure.md](./infrastructure.md#設定の入力)）。
-- `momo-result` からの OCR・分析完了通知は初期実装の対象外とする。将来必要になった場合は `momo-db/docs/discord-notifications.md` を参照し、Discord Webhook による直接送信を含めて別途設計する。
+- OCR・戦績分析の完了通知は `momo-result` の Processing Worker が受付・配送する。出欠・募集の通知はこの Bot が担当する（共有契約は `momo-db/docs/discord-notifications.md`）。
 
 ## 全体の流れ
 
