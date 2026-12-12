@@ -94,7 +94,7 @@ Interaction の受付順・検証順は [contracts.md](./contracts.md#interactio
   - 禁止 SQL 構文および `'attendance'` の記載漏れはパッケージ内の静的ガードテストで検出し、`family = 'result'` への非干渉は実 PostgreSQL 統合テストで最終検証する。
 - **共有スキーマと切替期間の扱い**:
   - スキーマ定義の正本は `momo-db` に置き、このリポジトリに DDL を複製しない。CI で commit 固定の `momo-db` migration を適用した DB に対して検証し（[development.md](./development.md#統合テスト)）、配備時は対象 DB の適用履歴を確認する（[contracts.md](./contracts.md#スキーマ前提と-id-互換性)）。
-  - 旧版との切替期間中は、起動時復旧の前に旧版固有の Session 状態（`POSTPONE_VOTING`・`CANCELLED`）と `family = 'attendance'` の `IN_FLIGHT` 通知の残存を確認し、残っていれば終了コード 4 で停止する。切替手順の撤去と同時にこの暫定検査も外す（[operations.md](./operations.md#旧-summit-からの切替)）。
+  - 旧版への切り戻しに備えた暫定検査として、起動時復旧の前に旧版固有の Session 状態（`POSTPONE_VOTING`・`CANCELLED`）と `family = 'attendance'` の `IN_FLIGHT` 通知の残存を確認し、残っていれば終了コード 4 で停止する。旧版への切り戻し期間が終了したら、この検査を撤去する。
 
 ---
 

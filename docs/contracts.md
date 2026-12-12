@@ -73,7 +73,7 @@ Go 版が読み書きするテーブルは `members`、`sessions`、`weekly_ask_
   - 旧運用で作られた `SKIPPED` 状態の仮 Session のうち `occupies_date = false` の行だけは日付占有の対象外とし、履歴（`cancel_reason = 'manual_skip'` を含む）を保持する。旧停止履歴から移行した `weekly_ask_schedules.disabled_by` は NULL になり得る。
   - 移行済み旧データの生成元は `legacy` として扱い、曜日から週次自動募集と推測しない。
   - `held_events.session_id` は `ON DELETE SET NULL` とし、Session 整理後も開催履歴・参加者・試合記録を残す。参加者は開催確定時の回答者から記録し、現行設定から再生成しない。
-- **旧 `summit` からの切替範囲**: 旧 `summit` からの本番切替は、**旧 Bot を停止したうえで**進行中 4 状態（`ASKING` / `POSTPONE_VOTING` / `DECIDED` / `CANCELLED`）の Session と、`PENDING` / `IN_FLIGHT` / 未整理（`purged_at IS NULL`）の `FAILED` 出欠通知が 0 件であることを確認してから Go 版を起動する（切り戻す場合も同様に Go 版を停止して 0 件を確認し、旧版コマンド同期を行う。[operations.md](./operations.md#旧-summit-からの切替)）。進行中の通知をまたがないため、Go 版で新しく作る出欠通知の内部 `payload` と `dedupe_key` は Go 版の形式で独立して決められる（既存の `dedupe_key` 履歴とは衝突させない）。
+- **旧版との出欠通知の互換性**　Go 版は独自の `payload` と、旧版の履歴に衝突しない `dedupe_key` を使う。旧版に切り戻す際は Go 版を停止し、進行中 4 状態（`ASKING` / `POSTPONE_VOTING` / `DECIDED` / `CANCELLED`）の Session と、`PENDING` / `IN_FLIGHT` / 未整理（`purged_at IS NULL`）の `FAILED` 出欠通知がすべて 0 件であることを確認する。[切り戻し手順](./operations.md#rollback)
 
 ### 一意性と排他制御
 
