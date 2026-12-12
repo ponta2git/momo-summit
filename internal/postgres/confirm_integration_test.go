@@ -12,8 +12,8 @@ import (
 	"momo-summit/internal/fieldtest"
 )
 
-// A migrated session's canonical and external UUIDs can differ. Only the
-// latter scopes the dialog and the outbox keys.
+// Use distinct UUIDs to catch accidental use of the database primary key
+// in the dialog or the outbox keys.
 func TestCancelDecidedRetiresOnlyItsUnsentNotices(t *testing.T) {
 	t.Parallel()
 	store, db := newIntegrationStore(t)

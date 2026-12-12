@@ -67,7 +67,7 @@ type NoticeParticipant struct {
 type NoticePayload struct {
 	Kind          NoticeKind          `json:"kind"`
 	SessionID     SessionID           `json:"session_id,omitempty"`
-	LegacyID      string              `json:"legacy_id,omitempty"`
+	LegacyID      string              `json:"legacy_id,omitempty"` // External ID when it differs from SessionID.
 	WeekKey       string              `json:"week_key,omitempty"`
 	CandidateDate string              `json:"candidate_date,omitempty"`
 	StartAt       *time.Time          `json:"start_at,omitempty"`

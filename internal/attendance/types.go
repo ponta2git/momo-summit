@@ -21,7 +21,7 @@ type MemberID string
 // SessionID identifies a session by its canonical UUID string.
 type SessionID string
 
-// Status represents a session lifecycle state in PostgreSQL.
+// Status represents a state in the bot's recruitment lifecycle.
 type Status string
 
 const (
@@ -29,18 +29,15 @@ const (
 	StatusDecided   Status = "DECIDED"
 	StatusCompleted Status = "COMPLETED"
 	StatusPostponed Status = "POSTPONED"
-	StatusSkipped   Status = "SKIPPED"
 )
 
-// Source identifies how a session was created. Values match the momo-db
-// sessions_source_check constraint.
+// Source identifies the recruitment path used to create a session.
 type Source string
 
 const (
 	SourceManual     Source = "manual"
 	SourceWeeklyAuto Source = "weekly_auto"
 	SourcePostponed  Source = "postponed"
-	SourceLegacy     Source = "legacy"
 )
 
 // Choice represents one of the five attendance buttons.
@@ -134,7 +131,7 @@ func (r Roster) UserIDs() []string {
 // Session represents a persisted attendance session.
 type Session struct {
 	ID              SessionID
-	LegacyID        string
+	LegacyID        string // sessions.legacy_id is the external ID for buttons and notice keys.
 	WeekKey         WeekKey
 	CandidateDate   Date
 	Source          Source

@@ -22,7 +22,7 @@ var fatalSQLStates = map[string]bool{"28P01": true, "28000": true, "3D000": true
 func TestClassifyError(t *testing.T) {
 	t.Parallel()
 	internal := &Error{Op: "answer", Kind: ErrorKindInternal}
-	precondition := &Error{Op: "check_cutover", Kind: ErrorKindPrecondition, SQLState: "42501"}
+	precondition := &Error{Op: "recover_startup", Kind: ErrorKindPrecondition, SQLState: "42501"}
 	tests := []struct {
 		name string
 		err  error
@@ -31,7 +31,7 @@ func TestClassifyError(t *testing.T) {
 		{"nil stays nil", nil, nil},
 		{"plain error is transient", errors.New("dial tcp: connection refused"), &Error{Op: "peek", Kind: ErrorKindTransient}},
 		{"deadline is transient", context.DeadlineExceeded, &Error{Op: "peek", Kind: ErrorKindTransient}},
-		{"precondition sentinel keeps its kind", fmt.Errorf("residual: %w", ErrPrecondition), &Error{Op: "peek", Kind: ErrorKindPrecondition}},
+		{"precondition sentinel keeps its kind", fmt.Errorf("open: %w", ErrPrecondition), &Error{Op: "peek", Kind: ErrorKindPrecondition}},
 		{"fatal SQLSTATE is a precondition", &pgconn.PgError{Code: "28P01"}, &Error{Op: "peek", Kind: ErrorKindPrecondition, SQLState: "28P01"}},
 		{"other SQLSTATE is transient", &pgconn.PgError{Code: "57P03"}, &Error{Op: "peek", Kind: ErrorKindTransient, SQLState: "57P03"}},
 		{"wrapped PgError is found", fmt.Errorf("query: %w", &pgconn.PgError{Code: "3D000"}), &Error{Op: "peek", Kind: ErrorKindPrecondition, SQLState: "3D000"}},
@@ -74,9 +74,9 @@ func TestErrorTextAndLogValue(t *testing.T) {
 			wantLog:  []slog.Attr{slog.String("op", "peek"), slog.String("err_kind", "transient")},
 		},
 		{
-			err:      &Error{Op: "check_cutover", Kind: ErrorKindPrecondition, SQLState: "42501"},
-			wantText: "postgres check_cutover: precondition (sqlstate 42501)",
-			wantLog:  []slog.Attr{slog.String("op", "check_cutover"), slog.String("err_kind", "precondition"), slog.String("sqlstate", "42501")},
+			err:      &Error{Op: "recover_startup", Kind: ErrorKindPrecondition, SQLState: "42501"},
+			wantText: "postgres recover_startup: precondition (sqlstate 42501)",
+			wantLog:  []slog.Attr{slog.String("op", "recover_startup"), slog.String("err_kind", "precondition"), slog.String("sqlstate", "42501")},
 		},
 	}
 	for _, tc := range tests {
@@ -111,7 +111,7 @@ func TestClassifyErrorKeepsOnlySafeFields(t *testing.T) {
 			}
 			code = string(b)
 		}
-		op := []string{"peek", "answer", "check_cutover", "recover_startup"}[r.IntN(4)]
+		op := []string{"load_work_schedule", "answer", "load_startup_render_targets", "recover_startup"}[r.IntN(4)]
 		var err error = &pgconn.PgError{
 			Severity: canary, Code: code, Message: canary, Detail: canary, Hint: canary,
 			InternalQuery: canary, Where: canary, SchemaName: canary, TableName: canary,

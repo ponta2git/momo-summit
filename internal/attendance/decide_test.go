@@ -197,7 +197,6 @@ func TestSessionCheckAnswer(t *testing.T) {
 			{attendance.StatusDecided, inactive},
 			{attendance.StatusCompleted, inactive},
 			{attendance.StatusPostponed, inactive},
-			{attendance.StatusSkipped, inactive},
 		} {
 			s := attendance.Session{Status: row.status, DeadlineAt: deadline, AskMessageID: msg.bound}
 			for i, delta := range [...]time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
@@ -265,11 +264,6 @@ func TestSessionCheckAskingAndCancel(t *testing.T) {
 			wantAsking: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
 			wantCancel: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
 		},
-		{
-			status:     attendance.StatusSkipped,
-			wantAsking: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
-			wantCancel: [5]attendance.OutcomeKind{notActive, notActive, notActive, notActive, notActive},
-		},
 	} {
 		s := attendance.Session{Status: tc.status, DeadlineAt: deadline, ReminderAt: tc.reminder}
 		for i, at := range instants {
@@ -309,8 +303,7 @@ func TestWeeklyScheduleCheckCancelWeek(t *testing.T) {
 
 // TestSessionCloseAbsentAndCancel compares every field of the closed session,
 // its notice and any postponed child with the outcome docs/requirements.md
-// gives, over Friday and Saturday dates, instants around the Saturday cutoff,
-// canonical and migrated IDs and every source.
+// gives for each recruitment path and date around the Saturday cutoff.
 func TestSessionCloseAbsentAndCancel(t *testing.T) {
 	t.Parallel()
 	friday := mustDate(t, "2027-12-31") // Year boundary: 2027-W52 -> 2028-01-01
@@ -318,85 +311,75 @@ func TestSessionCloseAbsentAndCancel(t *testing.T) {
 	parentWeek := mustWeekKey(t, "2027-W51") // Distinct from calendar week to verify inheritance.
 	const (
 		canonicalID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
-		migratedID  = "22222222-3333-4444-8555-666666666666"
 		actor       = attendance.MemberID("323456789012345678")
 		channelID   = "223456789012345678"
 	)
 	for _, date := range []attendance.Date{friday, saturday} {
-		for _, legacyID := range []string{string(canonicalID), migratedID} {
-			// Notices carry the legacy ID only for a migrated session.
-			wantLegacyField := ""
-			if legacyID != string(canonicalID) {
-				wantLegacyField = legacyID
+		for _, source := range allSources {
+			s := attendance.Session{
+				ID: canonicalID, LegacyID: string(canonicalID), WeekKey: parentWeek,
+				CandidateDate: date, Source: source, ChannelID: channelID,
+				Status: attendance.StatusAsking,
 			}
-			for _, source := range allSources {
-				s := attendance.Session{
-					ID: canonicalID, LegacyID: legacyID, WeekKey: parentWeek,
-					CandidateDate: date, Source: source, ChannelID: channelID,
-					Status: attendance.StatusAsking,
+			name := fmt.Sprintf("date=%s source=%s", date, source)
+
+			// /cancel ends any session for good, without a postponement.
+			cancelled, cancelNotice := s.CloseCancel(actor)
+			wantCancelled := s
+			wantCancelled.Status, wantCancelled.CancelReason = attendance.StatusCompleted, attendance.CancelReasonManualCancelled
+			fieldtest.Assert(t, name+": CloseCancel session", cancelled, wantCancelled)
+			fieldtest.Assert(t, name+": CloseCancel notice", cancelNotice, attendance.NoticePayload{
+				Kind:          attendance.NoticeKindManualCancelled,
+				SessionID:     canonicalID,
+				CandidateDate: date.String(),
+				ActorUserID:   actor,
+			})
+			if _, hasChild := cancelled.PostponedChild(); hasChild {
+				t.Fatalf("%s: CloseCancel must never produce a postponed child", name)
+			}
+
+			saturdayCutoff := date.AddDays(1).AtTime(21, 30)
+			for _, now := range []time.Time{date.AtTime(15, 0), saturdayCutoff.Add(-time.Microsecond), saturdayCutoff} {
+				name := fmt.Sprintf("%s now=%s", name, now.Format(time.RFC3339Nano))
+
+				// A Friday weekly auto session is postponed to Saturday
+				// while Saturday 21:30 is still ahead. A Saturday session
+				// ends with its own reason.
+				postponed := source == attendance.SourceWeeklyAuto && date.Weekday() == time.Friday && now.Before(saturdayCutoff)
+				wantClosed := s
+				wantClosed.Status, wantClosed.CancelReason = attendance.StatusCompleted, attendance.CancelReasonAbsent
+				if source == attendance.SourcePostponed {
+					wantClosed.CancelReason = attendance.CancelReasonSaturdayCancelled
 				}
-				name := fmt.Sprintf("date=%s legacy=%s source=%s", date, legacyID, source)
-
-				// /cancel ends any session for good, without a postponement.
-				cancelled, cancelNotice := s.CloseCancel(actor)
-				wantCancelled := s
-				wantCancelled.Status, wantCancelled.CancelReason = attendance.StatusCompleted, attendance.CancelReasonManualCancelled
-				fieldtest.Assert(t, name+": CloseCancel session", cancelled, wantCancelled)
-				fieldtest.Assert(t, name+": CloseCancel notice", cancelNotice, attendance.NoticePayload{
-					Kind:          attendance.NoticeKindManualCancelled,
-					SessionID:     canonicalID,
-					LegacyID:      wantLegacyField,
-					CandidateDate: date.String(),
-					ActorUserID:   actor,
-				})
-				if _, hasChild := cancelled.PostponedChild(); hasChild {
-					t.Fatalf("%s: CloseCancel must never produce a postponed child", name)
+				wantNotice := attendance.NoticePayload{
+					Kind:         attendance.NoticeKindCancelled,
+					SessionID:    canonicalID,
+					CancelReason: wantClosed.CancelReason,
+				}
+				var wantChild attendance.Session
+				if postponed {
+					wantClosed.Status, wantNotice.Kind = attendance.StatusPostponed, attendance.NoticeKindPostponed
+					childDate := date.AddDays(1)
+					wantChild = attendance.Session{
+						WeekKey:         parentWeek, // Inherited, not recomputed from Saturday.
+						CandidateDate:   childDate,
+						Source:          attendance.SourcePostponed,
+						ParentSessionID: canonicalID,
+						PostponeCount:   1,
+						ChannelID:       channelID,
+						Status:          attendance.StatusAsking,
+						DeadlineAt:      childDate.AtTime(21, 30),
+					}
 				}
 
-				saturdayCutoff := date.AddDays(1).AtTime(21, 30)
-				for _, now := range []time.Time{date.AtTime(15, 0), saturdayCutoff.Add(-time.Microsecond), saturdayCutoff} {
-					name := fmt.Sprintf("%s now=%s", name, now.Format(time.RFC3339Nano))
-
-					// A Friday weekly auto session is postponed to Saturday
-					// while Saturday 21:30 is still ahead. A Saturday session
-					// ends with its own reason.
-					postponed := source == attendance.SourceWeeklyAuto && date.Weekday() == time.Friday && now.Before(saturdayCutoff)
-					wantClosed := s
-					wantClosed.Status, wantClosed.CancelReason = attendance.StatusCompleted, attendance.CancelReasonAbsent
-					if source == attendance.SourcePostponed {
-						wantClosed.CancelReason = attendance.CancelReasonSaturdayCancelled
-					}
-					wantNotice := attendance.NoticePayload{
-						Kind:         attendance.NoticeKindCancelled,
-						SessionID:    canonicalID,
-						LegacyID:     wantLegacyField,
-						CancelReason: wantClosed.CancelReason,
-					}
-					var wantChild attendance.Session
-					if postponed {
-						wantClosed.Status, wantNotice.Kind = attendance.StatusPostponed, attendance.NoticeKindPostponed
-						childDate := date.AddDays(1)
-						wantChild = attendance.Session{
-							WeekKey:         parentWeek, // Inherited, not recomputed from Saturday.
-							CandidateDate:   childDate,
-							Source:          attendance.SourcePostponed,
-							ParentSessionID: canonicalID,
-							PostponeCount:   1,
-							ChannelID:       channelID,
-							Status:          attendance.StatusAsking,
-							DeadlineAt:      childDate.AtTime(21, 30),
-						}
-					}
-
-					closed, notice := s.CloseAbsent(now.UTC())
-					fieldtest.Assert(t, name+": CloseAbsent session", closed, wantClosed)
-					fieldtest.Assert(t, name+": CloseAbsent notice", notice, wantNotice)
-					child, hasChild := closed.PostponedChild()
-					if hasChild != postponed {
-						t.Fatalf("%s: PostponedChild ok = %t, want %t", name, hasChild, postponed)
-					}
-					fieldtest.Assert(t, name+": PostponedChild", child, wantChild)
+				closed, notice := s.CloseAbsent(now.UTC())
+				fieldtest.Assert(t, name+": CloseAbsent session", closed, wantClosed)
+				fieldtest.Assert(t, name+": CloseAbsent notice", notice, wantNotice)
+				child, hasChild := closed.PostponedChild()
+				if hasChild != postponed {
+					t.Fatalf("%s: PostponedChild ok = %t, want %t", name, hasChild, postponed)
 				}
+				fieldtest.Assert(t, name+": PostponedChild", child, wantChild)
 			}
 		}
 	}
@@ -512,8 +495,7 @@ func (a answerSet) String() string {
 	return [...]string{"all timed", "one missed", "one absent"}[a]
 }
 
-// dueCase is one point of the settlement input space. Every case is a
-// migrated session, so its notices must carry the legacy ID.
+// dueCase is one point of the settlement input space.
 type dueCase struct {
 	date    attendance.Date
 	status  attendance.Status
@@ -523,10 +505,7 @@ type dueCase struct {
 	now     time.Time
 }
 
-const (
-	dueSessionID = attendance.SessionID("11111111-2222-4333-8444-555555555555")
-	dueLegacyID  = "22222222-3333-4444-8555-666666666666"
-)
+const dueSessionID = "11111111-2222-4333-8444-555555555555"
 
 func (c dueCase) String() string {
 	return fmt.Sprintf("date=%s status=%s source=%s latest=%s answers=%s now=%s",
@@ -546,7 +525,7 @@ func (c dueCase) startAt() time.Time {
 
 func (c dueCase) view(roster attendance.Roster) attendance.SessionView {
 	s := attendance.Session{
-		ID: dueSessionID, LegacyID: dueLegacyID, CandidateDate: c.date,
+		ID: dueSessionID, LegacyID: dueSessionID, CandidateDate: c.date,
 		Source: c.source, Status: c.status, DeadlineAt: c.date.AtTime(21, 30),
 	}
 	if c.status == attendance.StatusDecided {
@@ -577,7 +556,7 @@ func (c dueCase) want(v attendance.SessionView) (attendance.DueTransition, bool)
 	s := v.Session
 	start := c.startAt()
 	reminder := start.Add(-15 * time.Minute) // The reminder goes 15 minutes before the start.
-	notice := attendance.NoticePayload{SessionID: dueSessionID, LegacyID: dueLegacyID}
+	notice := attendance.NoticePayload{SessionID: dueSessionID}
 
 	switch c.status {
 	case attendance.StatusAsking:
@@ -628,7 +607,7 @@ func (c dueCase) want(v attendance.SessionView) (attendance.DueTransition, bool)
 			tr.Notice = &notice
 		}
 		return tr, true
-	case "", attendance.StatusCompleted, attendance.StatusPostponed, attendance.StatusSkipped:
+	case "", attendance.StatusCompleted, attendance.StatusPostponed:
 		// No timer runs in these states.
 	}
 	return attendance.DueTransition{}, false
@@ -704,7 +683,7 @@ func TestSettleDueMatchesSpecification(t *testing.T) {
 			if at := got.Notice.StartAt; at != nil && at.Location() != attendance.JST {
 				t.Fatalf("%v: notice start_at = %v, want JST", c, at)
 			}
-			if key, want := got.Notice.DedupeKey(), dueLegacyID+":"+string(got.Notice.Kind); key != want {
+			if key, want := got.Notice.DedupeKey(), dueSessionID+":"+string(got.Notice.Kind); key != want {
 				t.Fatalf("%v: notice dedupe key = %q, want %q", c, key, want)
 			}
 		}
@@ -723,7 +702,7 @@ func TestSettleDueParticipantResolution(t *testing.T) {
 		{UserID: "50", Index: 2},
 		{UserID: "40", Index: 3},
 	}}
-	// Simulated ORDER BY m.user_id plus an unrelated migrated response.
+	// Simulated ORDER BY m.user_id plus a response outside the roster.
 	responses := []attendance.Response{
 		{MemberID: "30", Choice: attendance.ChoiceT2200},
 		{MemberID: "40", Choice: attendance.ChoiceT2200},

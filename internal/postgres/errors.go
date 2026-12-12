@@ -8,9 +8,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// ErrPrecondition marks a fatal startup DB precondition failure (invalid
-// connection config, legacy cutover residual, or permanent auth/permission
-// SQLSTATE).
+// ErrPrecondition marks invalid connection settings or a permanent
+// authentication, database selection or permission failure at startup.
 var ErrPrecondition = errors.New("database precondition failed")
 
 // ErrorKind classifies sanitized PostgreSQL adapter errors.

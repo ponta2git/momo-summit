@@ -28,14 +28,9 @@ type discordSetup struct {
 	commandSyncPending bool
 }
 
-// prepareDatabase refuses a database still holding state of the legacy bot,
-// runs startup recovery, and returns the sessions whose public messages must
-// be redrawn.
+// prepareDatabase recovers the roster and outbox, then loads the sessions
+// whose public messages must be redrawn.
 func (s starter) prepareDatabase(ctx context.Context, store *postgres.Store, roster attendance.Roster) ([]attendance.SessionID, error) {
-	if err := s.retry(ctx, "check_cutover", store.CheckCutoverResiduals); err != nil {
-		return nil, err
-	}
-
 	var recovery attendance.StartupRecovery
 	err := s.retry(ctx, "recover_startup", func(ctx context.Context) error {
 		var err error

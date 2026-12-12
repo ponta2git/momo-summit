@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"database/sql"
-	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -61,8 +60,7 @@ func TestRecoverStartupSyncsMembersNonDestructively(t *testing.T) {
 	now := time.Date(2026, time.November, 27, 7, 0, 0, 123456000, attendance.JST)
 	seededAt := time.Date(2025, time.April, 1, 12, 0, 0, 0, attendance.JST)
 
-	// A configured member and a past member migrated from the old bot keep
-	// their non-UUID legacy IDs.
+	// Existing members keep their external IDs even when those are not UUIDs.
 	mustExec(t, db, `
 INSERT INTO public.members (id, legacy_id, user_id, display_name, created_at) VALUES
   ('11111111-1111-4111-8111-111111111111', 'member-a', '323456789012345678', '旧メンバーA', $1::timestamptz),
@@ -178,69 +176,4 @@ func snapshotNotifications(t *testing.T, db *sql.DB) map[string]string {
 		t.Fatalf("iterate notifications: %v", err)
 	}
 	return out
-}
-
-func TestCheckCutoverResiduals(t *testing.T) {
-	t.Parallel()
-	deadline := time.Date(2026, time.November, 27, 21, 30, 0, 0, attendance.JST)
-	createdAt := deadline.Add(-12 * time.Hour)
-
-	tests := []struct {
-		name    string
-		arrange func(t *testing.T, db *sql.DB)
-		wantErr bool
-	}{
-		{
-			name: "current states only",
-			arrange: func(t *testing.T, db *sql.DB) {
-				t.Helper()
-				insertSession(t, db, attendance.StatusCompleted, "2026-11-20", deadline.AddDate(0, 0, -7))
-				insertSession(t, db, attendance.StatusAsking, "2026-11-27", deadline)
-				insertNotification(t, db, notificationFixture{id: "pending", family: "attendance", status: "PENDING", createdAt: createdAt})
-				insertNotification(t, db, notificationFixture{id: "failed", family: "attendance", status: "FAILED", createdAt: createdAt})
-				insertNotification(t, db, notificationFixture{id: "result", family: "result", status: "IN_FLIGHT", createdAt: createdAt})
-			},
-		},
-		{
-			name: "postpone voting session",
-			arrange: func(t *testing.T, db *sql.DB) {
-				t.Helper()
-				insertSession(t, db, "POSTPONE_VOTING", "2026-11-27", deadline)
-			},
-			wantErr: true,
-		},
-		{
-			name: "legacy cancelled session",
-			arrange: func(t *testing.T, db *sql.DB) {
-				t.Helper()
-				insertSession(t, db, "CANCELLED", "2026-11-27", deadline)
-			},
-			wantErr: true,
-		},
-		{
-			name: "in-flight attendance notification",
-			arrange: func(t *testing.T, db *sql.DB) {
-				t.Helper()
-				insertNotification(t, db, notificationFixture{id: "inflight", family: "attendance", status: "IN_FLIGHT", createdAt: createdAt})
-			},
-			wantErr: true,
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			store, db := newIntegrationStore(t)
-			tc.arrange(t, db)
-			err := store.CheckCutoverResiduals(t.Context())
-			if tc.wantErr {
-				if !errors.Is(err, ErrPrecondition) {
-					t.Fatalf("CheckCutoverResiduals = %v, want ErrPrecondition", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("CheckCutoverResiduals = %v, want nil", err)
-			}
-		})
-	}
 }

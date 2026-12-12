@@ -22,10 +22,10 @@ func fourMembers() attendance.Roster {
 var (
 	allStatuses = []attendance.Status{
 		"", attendance.StatusAsking, attendance.StatusDecided, attendance.StatusCompleted,
-		attendance.StatusPostponed, attendance.StatusSkipped,
+		attendance.StatusPostponed,
 	}
 	allSources = []attendance.Source{
-		attendance.SourceManual, attendance.SourceWeeklyAuto, attendance.SourcePostponed, attendance.SourceLegacy,
+		attendance.SourceManual, attendance.SourceWeeklyAuto, attendance.SourcePostponed,
 	}
 	timeChoices = []attendance.Choice{
 		attendance.ChoiceT2200, attendance.ChoiceT2230, attendance.ChoiceT2300, attendance.ChoiceT2330,

@@ -16,8 +16,11 @@ func TestAskDateAndActiveSlot(t *testing.T) {
 	store, db := newIntegrationStore(t)
 	now := nov2026(26, 0, 1).UTC() // previous day in both UTC and the DB session zone
 	date := attendance.DateFromTime(now)
-	insertSession(t, db, attendance.StatusSkipped, date.String(), attendance.DeadlineOf(date))
-	mustExec(t, db, "UPDATE public.sessions SET occupies_date = false, cancel_reason = 'manual_skip'")
+	// A historical weekly stop occupies no date slot.
+	stop := insertSessionFixture(t, db, sessionFixture{
+		source: "legacy", status: "SKIPPED", cancelReason: "manual_skip", date: date.String(), createdAt: now.Add(-time.Hour),
+	})
+	mustExec(t, db, "UPDATE public.sessions SET occupies_date = false WHERE id = $1::uuid", stop)
 
 	type result struct {
 		out attendance.CommandOutcome
@@ -73,7 +76,7 @@ func TestAskDateAndActiveSlot(t *testing.T) {
 	ask(tomorrow, attendance.OutcomeAccepted)
 }
 
-func TestAnswerValidatesLockedLegacySession(t *testing.T) {
+func TestAnswerLocksByExternalIDAndChecksMessageAndDeadline(t *testing.T) {
 	t.Parallel()
 	store, db := newIntegrationStore(t)
 	now := nov2026(26, 21, 29)
