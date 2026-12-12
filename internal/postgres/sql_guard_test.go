@@ -77,8 +77,7 @@ func TestSQLGuardInvariants(t *testing.T) {
 }
 
 // sqlViolations returns the rules the SQL text from file breaks:
-//   - only outbox.go and cutover.go touch discord_notifications, and always
-//     name the 'attendance' family;
+//   - only outbox.go touches discord_notifications, always for 'attendance';
 //   - a SET outside UPDATE must be SET LOCAL, since the transaction pooler
 //     shares sessions;
 //   - no pooler-unsafe statement or database clock in forbiddenSQLPatterns.
@@ -86,8 +85,8 @@ func sqlViolations(file, sql string) []string {
 	var problems []string
 	lower := strings.ToLower(sql)
 	if strings.Contains(lower, "discord_notifications") {
-		if file != "outbox.go" && file != "cutover.go" {
-			problems = append(problems, "SQL touching discord_notifications must live in outbox.go or cutover.go")
+		if file != "outbox.go" {
+			problems = append(problems, "SQL touching discord_notifications must live in outbox.go")
 		}
 		if !strings.Contains(lower, "'attendance'") {
 			problems = append(problems, "SQL touching discord_notifications must explicitly include 'attendance'")
@@ -110,7 +109,7 @@ func sqlViolations(file, sql string) []string {
 // on a statement that breaks it, and the lookalikes stay clean.
 func TestSQLViolationsCatchesEachRule(t *testing.T) {
 	t.Parallel()
-	const outsideOutbox = "SQL touching discord_notifications must live in outbox.go or cutover.go"
+	const outsideOutbox = "SQL touching discord_notifications must live in outbox.go"
 	const noFamily = "SQL touching discord_notifications must explicitly include 'attendance'"
 	const sessionSet = "non-LOCAL session SET is forbidden under PgBouncer transaction pooling"
 	forbidden := func(i int) string {
@@ -125,8 +124,7 @@ func TestSQLViolationsCatchesEachRule(t *testing.T) {
 		{"db.go", "SET LOCAL statement_timeout = '5s'", nil},
 		{"db.go", "SELECT listener_count, notify_at, prepared, renow() FROM public.members", nil},
 		{"outbox.go", "SELECT id FROM public.discord_notifications WHERE family = 'attendance'", nil},
-		{"cutover.go", "SELECT count(*) FROM public.discord_notifications WHERE family = 'attendance'", nil},
-		{"queries.go", "SELECT id FROM public.discord_notifications WHERE family = 'attendance'", []string{outsideOutbox}},
+		{"startup.go", "SELECT count(*) FROM public.discord_notifications WHERE family = 'attendance'", []string{outsideOutbox}},
 		{"outbox.go", "SELECT id FROM public.discord_notifications", []string{noFamily}},
 		{"queries.go", "DELETE FROM public.discord_notifications", []string{outsideOutbox, noFamily}},
 		{"db.go", "SET statement_timeout = '5s'", []string{sessionSet}},

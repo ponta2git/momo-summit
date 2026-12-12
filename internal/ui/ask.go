@@ -87,8 +87,6 @@ func askFooter(view attendance.SessionView, roster attendance.Roster) string {
 		}
 	case attendance.StatusPostponed:
 		return footerPostponed
-	case attendance.StatusSkipped:
-		return footerClosed
 	default:
 		return footerClosed
 	}

@@ -11,8 +11,8 @@ import (
 	"momo-summit/internal/attendance"
 )
 
-// All SQL touching public.discord_notifications lives exclusively in this file
-// (plus the startup cutover check in cutover.go) and hardcodes family = 'attendance'.
+// All SQL touching public.discord_notifications lives in this file
+// and hardcodes family = 'attendance'.
 const (
 	// The scalar subquery gives one timer row even when there is no active
 	// session. Select the head before considering its due time or payload.

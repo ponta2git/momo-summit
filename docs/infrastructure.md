@@ -9,7 +9,7 @@ momo-summit を動かす基盤の構成と、それが実装に求める条件�
 | 実行基盤 | Fly.io の Machine 1 台で、process を 1 つ常時起動する |
 | Machine | region `nrt`、`shared-cpu-1x`、メモリ 256 MB、volume なし |
 | DB | Neon の PostgreSQL。`momo-result` と共有し、schema と migration は `momo-db` が持つ |
-| 通信 | Bot から Discord と DB へ接続するだけで、外から受ける公開 service はない |
+| 通信 | Bot から Discord と DB に接続する。外部や他の app からの接続は受け付けない |
 | image | Go の静的 binary 1 つを非 root で動かす |
 
 Machine の設定値は [fly.toml](../fly.toml)、image の作り方は [Dockerfile](../Dockerfile) にある。
@@ -91,7 +91,3 @@ Go の標準 library は TOML を読めないため、読込には `github.com/p
 
 - [.dockerignore](../.dockerignore) は許可リストで、`Dockerfile` の `COPY . .` が取り込むのは `go.mod`、`go.sum`、Go のソースだけになる。`private/` は builder へ送られない。
 - GitHub Actions が `linux/amd64` の最終 image を build し、Trivy で OS と Go binary の両方を検査する。運用では検査済みの digest を指定する。障害時は以前に動いていた image と、その commit の設定に戻す（[配備と復旧](./operations.md#deploy)）。
-
-## 他の app から受信する場合
-
-Go 版は受信する service を持たない。他の app からの受信が必要になったら Fly の private network（6PN）だけで受ける。`fly-local-6pn` に bind し、`fly.toml` に公開 service を足さない。受け付ける本文の大きさと同時に処理する数は、256 MB に収まることを計測して決める。

@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"momo-summit/internal/attendance"
 	"momo-summit/internal/fieldtest"
 	"momo-summit/internal/postgres/pgtest"
@@ -97,20 +95,6 @@ func mustExec(t *testing.T, db *sql.DB, query string, args ...any) {
 	}
 }
 
-// insertSession inserts a legacy-sourced session with the given status and candidate date.
-func insertSession(t *testing.T, db *sql.DB, status attendance.Status, candidateDate string, deadline time.Time) {
-	t.Helper()
-	d, err := attendance.ParseDate(candidateDate)
-	if err != nil {
-		t.Fatalf("parse candidate date %q: %v", candidateDate, err)
-	}
-	weekKey := attendance.WeekKeyFromTime(d.AtTime(attendance.AskHour, 0)).String()
-	mustExec(t, db, `
-INSERT INTO public.sessions (id, legacy_id, week_key, candidate_date_iso, status, channel_id, deadline_at, created_at, updated_at)
-VALUES ($1::uuid, $1::text, $2::text, $3::date, $4::text, $5::text, $6::timestamptz, $6::timestamptz, $6::timestamptz)`,
-		uuid.NewString(), weekKey, d.String(), string(status), testChannelID, deadline)
-}
-
 type notificationFixture struct {
 	id           string
 	family       string
@@ -132,16 +116,11 @@ func insertNotification(t *testing.T, db *sql.DB, n notificationFixture) {
 		kind = "ocr_completed"
 	}
 	payload := sql.NullString{String: testPayloadJSON, Valid: !n.purged}
-	var terminalAt, purgedAt, claimExpiresAt *time.Time
-	var claimToken sql.NullString
+	var terminalAt, purgedAt *time.Time
 	switch n.status {
 	case "DELIVERED", "FAILED", "CANCELLED":
 		at := n.createdAt.Add(time.Minute)
 		terminalAt = &at
-	case "IN_FLIGHT":
-		expires := n.createdAt.Add(time.Minute)
-		claimToken = sql.NullString{String: uuid.NewString(), Valid: true}
-		claimExpiresAt = &expires
 	}
 	if n.purged {
 		at := n.createdAt.Add(2 * time.Minute)
@@ -154,14 +133,12 @@ func insertNotification(t *testing.T, db *sql.DB, n notificationFixture) {
 	mustExec(t, db, `
 INSERT INTO public.discord_notifications (
   id, family, kind, dedupe_key, payload, payload_hash, status, attempt_count, retry_cycle,
-  last_error, cancel_reason, claim_token, claim_expires_at, next_attempt_at,
+  last_error, cancel_reason, next_attempt_at,
   terminal_at, purged_at, created_at, updated_at)
 VALUES ($1::text, $2::text, $3::text, $1::text, $4::jsonb, $5::text, $6::text, $7::integer, $8::integer,
-  $9::text, $10::text, $11::uuid, $12::timestamptz, $16::timestamptz,
-  $14::timestamptz, $15::timestamptz, $13::timestamptz, $13::timestamptz)`,
+  $9::text, $10::text, $11::timestamptz, $12::timestamptz, $13::timestamptz, $14::timestamptz, $14::timestamptz)`,
 		n.id, n.family, kind, payload, testPayloadHash, n.status, n.attemptCount, n.retryCycle,
-		nullText(n.lastError), nullText(n.cancelReason), claimToken, claimExpiresAt, n.createdAt,
-		terminalAt, purgedAt, nextAttemptAt)
+		nullText(n.lastError), nullText(n.cancelReason), nextAttemptAt, terminalAt, purgedAt, n.createdAt)
 }
 
 func nullText(s string) sql.NullString {

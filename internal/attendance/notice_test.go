@@ -21,8 +21,10 @@ func TestNoticePayloadDedupeKey(t *testing.T) {
 
 	const (
 		canonicalID = "00000000-0000-4000-8000-000000000001"
-		migratedID  = "00000000-0000-4000-8000-000000000002"
+		externalID  = "00000000-0000-4000-8000-000000000002"
 	)
+	session := attendance.Session{ID: canonicalID, LegacyID: externalID}
+	_, cancellation := session.CloseCancel("323456789012345678")
 	tests := []struct {
 		name    string
 		payload attendance.NoticePayload
@@ -34,9 +36,9 @@ func TestNoticePayloadDedupeKey(t *testing.T) {
 			want:    canonicalID + ":ask",
 		},
 		{
-			name:    "migrated session is addressed by its legacy ID",
-			payload: attendance.NoticePayload{Kind: attendance.NoticeKindAsk, SessionID: canonicalID, LegacyID: migratedID},
-			want:    migratedID + ":ask",
+			name:    "external session ID takes precedence for deduplication",
+			payload: cancellation,
+			want:    externalID + ":manual_cancelled",
 		},
 		{
 			name:    "weekly stop is addressed by its week",
@@ -58,15 +60,15 @@ func TestMarshalPayload(t *testing.T) {
 	t.Parallel()
 
 	p := attendance.NoticePayload{
-		Kind:      attendance.NoticeKindAsk,
-		SessionID: "00000000-0000-4000-8000-000000000001",
-		LegacyID:  "00000000-0000-4000-8000-000000000002",
+		Kind:          attendance.NoticeKindAsk,
+		SessionID:     "00000000-0000-4000-8000-000000000001",
+		CandidateDate: "2026-11-27",
 	}
 	raw, hash, err := p.MarshalPayload()
 	if err != nil {
 		t.Fatalf("MarshalPayload: %v", err)
 	}
-	const wantRaw = `{"kind":"ask","session_id":"00000000-0000-4000-8000-000000000001","legacy_id":"00000000-0000-4000-8000-000000000002"}`
+	const wantRaw = `{"kind":"ask","session_id":"00000000-0000-4000-8000-000000000001","candidate_date":"2026-11-27"}`
 	if raw != wantRaw {
 		t.Errorf("payload = %s, want %s", raw, wantRaw)
 	}
@@ -167,7 +169,7 @@ func TestDiscordNonce(t *testing.T) {
 
 	for _, tc := range []struct{ id, want string }{
 		{"0190a6f2-7b3c-7def-8123-456789abcdef", "599a7e6f1c218f698d2b92668"},
-		{"att_0001777000000000000_000_deadbeef", "c7b86b2debde6e0399de93d8e"},
+		{"0190a6f2-7b3c-7def-8123-456789abcdf0", "58d83463a602614b0b64a0f92"},
 	} {
 		if got := attendance.DiscordNonce(tc.id); got != tc.want {
 			t.Errorf("DiscordNonce(%q) = %q, want %q", tc.id, got, tc.want)

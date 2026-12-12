@@ -264,11 +264,11 @@ func TestLoadStartupRenderTargets(t *testing.T) {
 			arrange: func(*testing.T, *sql.DB) []string { return nil },
 		},
 		{
-			name: "legacy sessions stay as the old bot left them",
+			name: "historical posts are excluded from startup edits",
 			arrange: func(t *testing.T, db *sql.DB) []string {
 				t.Helper()
 				insertSessionFixture(t, db, sessionFixture{
-					source: attendance.SourceLegacy, status: attendance.StatusCompleted,
+					source: "legacy", status: attendance.StatusCompleted,
 					date: "2026-11-20", askMessageID: testAskMessageID, createdAt: friday.AddDate(0, 0, -7),
 				})
 				return nil
@@ -287,7 +287,7 @@ func TestLoadStartupRenderTargets(t *testing.T) {
 					askMessageID: testAskMessageID, createdAt: friday.AddDate(0, 0, -2),
 				})
 				insertSessionFixture(t, db, sessionFixture{
-					source: attendance.SourceLegacy, status: attendance.StatusCompleted,
+					source: "legacy", status: attendance.StatusCompleted,
 					date: "2026-11-26", askMessageID: "523456789012345678", createdAt: friday.AddDate(0, 0, -1),
 				})
 				return []string{latest}
@@ -313,7 +313,7 @@ func TestLoadStartupRenderTargets(t *testing.T) {
 			arrange: func(t *testing.T, db *sql.DB) []string {
 				t.Helper()
 				parent := insertSessionFixture(t, db, sessionFixture{
-					source: attendance.SourceLegacy, status: attendance.StatusPostponed,
+					source: "legacy", status: attendance.StatusPostponed,
 					date: "2026-11-27", askMessageID: "623456789012345678", createdAt: friday,
 				})
 				child := insertSessionFixture(t, db, sessionFixture{

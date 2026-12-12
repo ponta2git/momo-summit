@@ -140,7 +140,7 @@ func (v SessionView) SettleDue(now time.Time, roster Roster) (DueTransition, boo
 			return DueTransition{}, false
 		}
 		return v.settleReminder(now, roster)
-	case StatusCompleted, StatusPostponed, StatusSkipped:
+	case StatusCompleted, StatusPostponed:
 		return DueTransition{}, false
 	default:
 		return DueTransition{}, false

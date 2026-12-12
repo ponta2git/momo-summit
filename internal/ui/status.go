@@ -37,7 +37,7 @@ func weeklyAskLabel(ws *attendance.WeeklySchedule, roster attendance.Roster) str
 	case ws.AutoSessionID != "":
 		return "作成済み"
 	case ws.DisabledAt != nil:
-		// Stops migrated from the old bot may not record who stopped them.
+		// The actor may be missing or no longer in the roster.
 		if m, ok := roster.Member(ws.DisabledBy); ok {
 			return "停止済み（実行: " + m.DisplayName + "）"
 		}
@@ -55,10 +55,8 @@ func sourceLabel(src attendance.Source) string {
 		return "金曜自動募集"
 	case attendance.SourcePostponed:
 		return "土曜回（順延）"
-	case attendance.SourceLegacy:
-		return "旧データ"
 	default:
-		return "旧データ"
+		return "起動経路不明"
 	}
 }
 

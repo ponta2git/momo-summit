@@ -153,22 +153,19 @@ func TestDeadlineClosesOnlyUnsentAsk(t *testing.T) {
 			t.Parallel()
 			store, db := newIntegrationStore(t)
 			id, asking := askingWithAnswers(t, db, 3)
-			const legacy = "11111111-2222-4333-8444-555555555555"
-			mustExec(t, db, "UPDATE public.sessions SET legacy_id=$1, source='legacy'", legacy)
 			row := tc.row
-			row.id, row.createdAt = legacy+":ask", now.Add(-time.Hour)
+			row.id, row.createdAt = id+":ask", now.Add(-time.Hour)
 			insertNotification(t, db, row)
-			insertNotification(t, db, notificationFixture{id: id + ":ask", family: "attendance", status: "PENDING", createdAt: row.createdAt})
+			insertNotification(t, db, notificationFixture{id: "11111111-2222-4333-8444-555555555555:ask", family: "attendance", status: "PENDING", createdAt: row.createdAt})
 			before := snapshotNotifications(t, db)
 			out, err := store.ProcessDue(t.Context(), now, testRoster())
 			assertResult(t, "ProcessDue", out, err, attendance.DueOutcome{DirtySessionIDs: []attendance.SessionID{attendance.SessionID(id)}})
 			unanswered := asking
-			unanswered.Session.LegacyID, unanswered.Session.Source = legacy, attendance.SourceLegacy
 			unanswered.Session.Status, unanswered.Session.CancelReason = attendance.StatusCompleted, attendance.CancelReasonDeadlineUnanswered
 			fieldtest.Assert(t, "unanswered session", loadView(t, store, id), unanswered)
 			var eventCount, notices int
 			err = db.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM public.held_events), count(*) FROM public.discord_notifications
- WHERE family='attendance' AND dedupe_key=$1 AND status='PENDING'`, legacy+":cancelled").Scan(&eventCount, &notices)
+ WHERE family='attendance' AND dedupe_key=$1 AND status='PENDING'`, id+":cancelled").Scan(&eventCount, &notices)
 			if err != nil || eventCount != 0 || notices != 1 {
 				t.Fatalf("unanswered created %d events and %d cancellation notices, %v", eventCount, notices, err)
 			}

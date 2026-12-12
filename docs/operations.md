@@ -19,15 +19,15 @@ Fly.io と Neon を操作する手順をまとめる。構成と、その理由�
 | release PR | マージ予定のコードで同じチェックと最終 image の Trivy 検査を行う。修正版のある HIGH・CRITICAL が残るとマージを止める。 |
 | `main` へのマージ後 | 実際の commit で再検証し、合格した image を GHCR に登録する。Actions の `Release / Verify` に commit と digest が表示され、`Deploy to Fly` が本番承認を待つ。 |
 
-CI には GHCR のパッケージ作成を許可する。PR は読み取り専用で実行し、GHCR への書き込みは `main` のリリース候補だけに許可する。本番への切り替えは次の手順で行う。
+CI には GHCR のパッケージ作成を許可する。PR は読み取り専用で実行し、GHCR への書き込みは `main` のリリース候補だけに許可する。
 
 Go バイナリの指摘は、本番と同じ Go バージョンで `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 govulncheck ./...` を使うと、影響する関数の呼び出し経路を調べられる。標準ライブラリの修正は builder の Go を更新して取り込む。
 
 ## deploy
 
-### GitHub の初回設定
+### 配備権限と承認者
 
-Settings → Environments に `production` を作り、**Required reviewers** に本番配備の承認者を登録する。Deployment branches は `main` のみに制限し、管理者による保護ルールのバイパスを無効にする。一人でマージと承認を担当する場合は自分を reviewer に登録し、Prevent self-review をオフにする。
+GitHub の Environment `production` は `main` だけに許可し、**Required reviewers** による承認を必須とする。管理者による保護ルールのバイパスは無効にする。一人でマージと承認を担当する場合は自分を reviewer に登録し、Prevent self-review をオフにする。
 
 この Environment の secrets に `FLY_APP` と `FLY_API_TOKEN`（対象 app 専用の有効期限付き deploy token）を登録する。週次検査は別の `production-read` を使う。Bot と DB の認証情報は Fly 側に置く。
 
@@ -35,19 +35,19 @@ Settings → Environments に `production` を作り、**Required reviewers** �
 
 deploy するのは、起動して Discord に接続したまま動き続けることを確かめた版だけにする。起動直後に 0 で終了する版を出すと、Machine は再起動されず停止したままになる。
 
-1. Machine が 1 台であることを確認する。`--ha=false` は standby を新しく作らないだけで、既にある余分な Machine は消さない。新しく作った app への最初の deploy では 0 台で、3 つの secret を先に登録しておく。
+1. 対象 app に Machine が 1 台あることを確認する。0 台または複数台なら CI は配備を止める。対象 app と Machine の状態を調べてから再実行する。
 
    ```sh
    fly machine list -a "${FLY_APP:?}"
    ```
 
-2. `started` の Machine が使っている image と、それを deploy した commit を `private/` に控える。rollback の戻し先になる。release の一覧には失敗した release も含まれるので、Machine の一覧に出た image と照合する。
+2. rollback に備え、最後に正常稼働を確認した image と、それを deploy した commit を `private/` に控える。release の一覧には失敗した release も含まれるので、Machine の一覧や運用記録と照合する。
 
    ```sh
    fly releases --image -a "${FLY_APP:?}"
    ```
 
-3. 配備を承認する前に、Bot の接続先となる本番 DB の `momo-db` 適用履歴で、候補版に必要な migration（Go 版の初回は `0106` まで）が適用済みであることを確認する。未適用分があれば `momo-db` 側で先に適用し、履歴を再確認する。先に適用できるのは、稼働中の Bot と `momo-result` がともに動作する変更に限る。[共有 DB の契約](./contracts.md#スキーマ前提と-id-互換性)
+3. 配備を承認する前に、本番 DB の `momo-db` 適用履歴で、[候補版に必要な migration](./contracts.md#スキーマ前提と-id-互換性) が適用済みであることを確認する。未適用分があれば `momo-db` 側で先に適用し、履歴を再確認する。先に適用できるのは、稼働中の Bot と `momo-result` がともに動作する変更に限る。
 4. 設定を変えた場合は、変更前の本文を `private/` に別名で残してから stage する。
 
    ```sh
@@ -56,7 +56,7 @@ deploy するのは、起動して Discord に接続したまま動き続ける�
 
 5. Actions の対象 run で `Release / Verify` の commit と digest を確認し、**Review deployments → production → Approve and deploy** でその候補を承認する。`Deploy to Fly` は最新の `main` と禁止時間帯を再確認し、検査済みの digest を Fly registry にコピーして配備する。禁止時間帯に入った場合は窓が明けてから失敗ジョブを再実行し、より新しい commit があればそちらの run を検証・承認する。
 
-6. CI は Machine が 1 台で、検査済み digest を使って `started` になったことを確認する。停止中だった Machine は、配備後も同じ ID で候補の digest になった場合に一度だけ起動する。Bot の機能は、今回の起動ログと Discord コマンドへの応答で確かめる。
+6. CI は Machine が 1 台で、検査済み digest を使って `started` になったことを確認する。停止中だった Machine は、配備後も同じ ID で候補の digest になった場合に一度だけ起動する。今回の起動ログで Discord Gateway への接続が続いていることを確認し、固定メンバーが専用チャンネルで `/status` を実行して応答を確かめる。
 
    ```sh
    fly status -a "${FLY_APP:?}"
@@ -65,7 +65,7 @@ deploy するのは、起動して Discord に接続したまま動き続ける�
 
 ## 稼働イメージの再検査
 
-最初の Go 版配備時に GitHub Environment `production-read` の対象ブランチを `main` に限定し、secrets に `FLY_APP` と Machines の参照権限を持つ有効期限付き読み取り専用 `FLY_READ_TOKEN` を設定する。`Rescan deployed image` を `main` から手動実行し、参照とスキャンを確認したら repository variable `PRODUCTION_RESCAN=true` を設定する。
+GitHub の Environment `production-read` は `main` だけに許可し、secrets に `FLY_APP` と Machines の参照権限を持つ有効期限付き読み取り専用 `FLY_READ_TOKEN` を設定する。週次実行を有効にする repository variable は `PRODUCTION_RESCAN=true`。トークン更新時などは `Rescan deployed image` を `main` から手動実行して、参照とスキャンの両方を確認できる。
 
 毎週火曜 12:23 JST に、稼働中の 1 台の manifest digest を Fly から読み取り、GHCR に保存した同じ image を最新の脆弱性 DB で検査する。修正版のないものも含めて HIGH・CRITICAL があれば失敗として通知対象にする。台数・状態・digest が確認できない場合や、GHCR に対応する image がない場合も失敗する。稼働中と rollback 用の digest は GHCR に保持する。
 
@@ -81,7 +81,6 @@ fly deploy --image <戻す先の image> --ha=false -a "${FLY_APP:?}"
 
 - migration を適用した後は、現在の schema で動く image にだけ戻す。
 - 戻す先の image が現在の設定を読めない場合は、その image が読める設定を `private/` から入れ直す。token と DB の接続文字列は、現在有効な値を使う。
-- 旧 Node 版へ戻す場合は、旧リポジトリの `fly.toml` と旧版用の設定を用意する。Go 版を停止して[出欠と未処理通知の件数](./contracts.md#スキーマ前提と-id-互換性)を確認し、旧 Bot の起動後にギルドコマンドを同期する。結果通知も旧配送経路に戻す場合は、先に `momo-result` の直接配送を停止し、旧 Bot の受け口が稼働してから旧 Worker の送出を再開する。
 
 ## 設定と secret の変更
 

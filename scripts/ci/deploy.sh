@@ -36,7 +36,8 @@ fly_repo="registry.fly.io/$FLY_APP"
 check_candidate
 before=$(machines) || fail "Cannot confirm the target Machine count."
 stopped_id=$(jq -er '
-  if length == 0 or .[0].state == "started" then ""
+  if length == 0 then error("Expected one existing Machine before deployment.")
+  elif .[0].state == "started" then ""
   elif .[0].state == "stopped" then .[0].id | strings | select(length > 0)
   else error("Machine is transitioning") end' <<< "$before")
 

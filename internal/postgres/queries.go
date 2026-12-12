@@ -49,7 +49,7 @@ SELECT latest.id::text, COALESCE(parent.id::text, '')
 )
 
 // Interaction previews and confirmations read the same fields. Only the
-// write path locks, and it addresses exactly the legacy ID shown in the dialog.
+// write path locks, using the exact external ID shown in the dialog.
 const selectInteractionSessionSQL = `
 SELECT id::text, legacy_id, source, week_key, candidate_date_iso::text, status, channel_id, deadline_at, reminder_at, COALESCE(ask_message_id, '')
   FROM public.sessions`

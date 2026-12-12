@@ -6,7 +6,7 @@
 
 - **本書が正本とするもの**: テスト設計の 2 軸（層 × 入力手法）、品質特性（ISO/IEC 25010:2023）との対応、プロパティ設計原則、パッケージ別の検証責務と PBT 適用指針、Fuzz・反例・回帰テストの保守規律、外部テスト依存や継続ファジング等の採否判断。
 - **他の正本へ委ねるもの**:
-  - 業務仕様・受入条件: [requirements.md](./requirements.md) / 外部契約: [contracts.md](./contracts.md) / マイルストーン完了条件: [implementation-plan.md](./implementation-plan.md)
+  - [業務仕様・受入条件](./requirements.md) と [外部契約](./contracts.md)
   - パッケージ依存境界・不変条件・採用ライブラリ: [architecture.md](./architecture.md)
   - 整形・静的検査・`go fix`・一時 PostgreSQL 18 の起動手順・CI 検査一覧: [development.md](./development.md)（[.golangci.yml](../.golangci.yml)・[verify.yml](../.github/workflows/verify.yml)）
   - 現行のテスト関数・ファイル構成: 各パッケージの `*_test.go`
@@ -60,14 +60,14 @@
 | **機能適合性** | 開始時刻算出・締切・リマインド省略・順延・4 コマンドの業務仕様 | TDT（代表例・境界）＋小ドメイン全列挙 PBT（独立オラクルによる網羅） |
 | **信頼性** | 単一書込みの直列化、再起動後の復旧、停止中に確定した募集の最終描画、描画障害のセッション単位の隔離 | 実 DB の競合・ロールバック試験。停止合図と commit の順序を `testing/synctest` で固定し、公開投稿を確認する。描画障害を注入し、他の募集の編集と失敗対象の再試行を確かめる。 |
 | **セキュリティ** | 秘匿情報の非漏洩（token / DSN / TOML / SDK ログ / DB エラー）、メンション誤爆防止、入口検証 | 契約表＋Fuzz（`custom_id` の厳格拒否、`config.Load` の任意入力非漏洩）、`AllowedMentions` 検証 |
-| **互換性** | `momo-db` 実スキーマ、`family = 'result'` 非干渉、旧 `legacy` 互換、Discord 契約 | 実 PostgreSQL 18 統合テスト、`sql_guard_test.go`、`custom_id` 正規契約表 |
+| **互換性** | `momo-db` の制約、外部 ID と履歴の保持、`family = 'result'` 非干渉、Discord 契約 | 実 PostgreSQL 18 統合テスト、`sql_guard_test.go`、`custom_id` 正規契約表 |
 | **性能効率性** | 固定 4 名での締切処理時間、共有 DB を書込みが占有する時間と往復回数、待機中の問い合わせ回数 | 同じ入力で業務判定の実行時間と割当を比較する。DB 保存は同じスキーマ・接続条件で SQL の実行回数と経過時間を比較し、起床時刻までの待機はテスト用ストアで呼出回数を検証する。 |
 | **対話能力** | Discord 文面・誤操作防止／開発者にとってのテスト選択・失敗診断の分かりやすさ | 2 軸判断表、最小反例・期待/実測の明示出力、`-v` による再現確認手順 |
 | **保守性** | 見込み表示と締切確定が参照する開催条件の一元化、Discord 操作ごとの責務、回帰テストの有効性 | 独立した期待値で回答の組合せを全列挙する。担当ごとの Go インターフェースで呼出可能な操作を限定し、Go AST による静的ガードで SQL と孤立 `testdata/fuzz` を検査する。 |
 | **柔軟性** | `CGO_ENABLED=0`・OS 差分のなさ・`private/` 非依存、将来の複雑化への追従 | 標準ライブラリ完結＋継続ファジング・外部 PBT・`-race` の明確な再評価トリガー |
 | **安全性** | 本番環境・共有 DB への誤接続・実データ混入の防止 | 本番非接続（使い捨て `pgtest` DB・テスト用 Discord）、テストデータおよび `testdata/fuzz` への架空値限定 |
 
-固定 4 名が全員 22:30 を選んだ場合の見込み表示と締切確定は、次のベンチマークで個別に再計測できる。旧版との比較では同じベンチマーク・Go 版・CPU を使い、実行時間と割当回数の両方を見る。
+固定 4 名が全員 22:30 を選んだ場合の見込み表示と締切確定は、次のベンチマークで個別に再計測できる。変更前後でベンチマーク・Go のバージョン・CPU をそろえ、実行時間と割当回数の両方を見る。
 
 ```sh
 go test ./internal/attendance -run='^$' -bench=BenchmarkFourTimedAnswers -cpu=1 -benchtime=200ms -count=5
@@ -96,8 +96,11 @@ go test ./internal/attendance -run='^$' -bench=BenchmarkFourTimedAnswers -cpu=1 
 | **`internal/config`** | 必須 3 環境変数・TOML 検証・チューニング不等式・秘匿型 | 境界・不等式 TDT ＋ **秘匿非漏洩の検証 / Fuzz**（任意 TOML / DSN / token での非パニック、カナリア文字列のエラー文面・`slog` JSON 出力への非漏洩）。 |
 | **`internal/discord`** | 入口変換・独立 ack・`AllowedMentions` 強制・SDK ログ許可リスト・close 分類 | インメモリ HTTP テスト・TDT・秘匿カナリア検証（送信 JSON の `"parse":[]` と固定 4 名許可リストを確認）。 |
 | **`internal/bot`** | 単一書込み直列化・送信確定保護・再描画集約・停止ドレイン・入口検証順 | テスト用実装と `testing/synctest` / 同期チャネルによる決定的並行テスト、および実 DB＋テスト用 Discord の結合・再起動通し試験。 |
-| **`internal/postgres` / `main`** | SQL 契約・原子性・競合・起動前切替残存チェック | `go/ast` による [SQL ガードテスト](../internal/postgres/sql_guard_test.go)（`'attendance'` 固定・PgBouncer / 時刻関数禁止）＋実 PostgreSQL 18 統合テスト（一意制約、行ロック・条件付き `UPDATE`、非 JST TZ 往復、`family = 'result'` 非干渉）。 |
+| **`internal/postgres`** | SQL 契約・原子性・競合・起動時復旧 | [SQL ガードテスト](../internal/postgres/sql_guard_test.go) で通知 SQL の配置と family、PgBouncer・時刻の制約を確認する。実 PostgreSQL 18 で一意制約、行ロック、条件付き `UPDATE`、非 JST の日付往復、名簿同期、24 時間の通知復帰境界、再描画対象、`family = 'result'` 非干渉を検証する。 |
+| **`main`** | 起動時の前提不備と終了コード | DB・Discord の恒久エラーを与え、再試行せずに対応する終了コードを返すことを確かめる。 |
 | **リポジトリ横断** | 回帰コーパスの整合性 | `go/ast` による [孤立 `testdata/fuzz` ガードテスト](../fuzz_corpus_test.go)（全 `<pkg>/testdata/fuzz/<FuncName>/` に対応する `func <FuncName>(*testing.F)` の存在を通常の `go test ./...` 内で検査。引数型の不一致は Go 本体が検査）。 |
+
+実 DB とテスト用 Discord を使う通し試験では、[手動募集から締切・キャンセルまで](../internal/bot/attendance_integration_test.go)、[配送の順序と失敗時の処理](../internal/bot/delivery_integration_test.go)、[金曜から土曜への順延と再起動後の開催確定・リマインド](../internal/bot/weekly_integration_test.go) を確認する。
 
 ---
 
@@ -136,6 +139,6 @@ go test ./internal/attendance -run='^$' -bench=BenchmarkFourTimedAnswers -cpu=1 
 
 | 採用しない案 | 現時点で採らない理由 | 再評価トリガー |
 |---|---|---|
-| **週次 CI ファジング**（専用 workflow ＋ bash ランナー ＋ 成果物管理） | 小規模な入力パーサ少数に対し、YAML/スクリプト保守・[verify.yml](../.github/workflows/verify.yml) の画像ビルド誘発・成果物トリアージ運用のコストが過大。手元の短時間探索＋`testdata/fuzz` 回帰で十分飽和する。 | 非自明な外部入力パーサ・秘匿境界の Fuzz 対象が **3 件以上** になり、かつ M6 完了後に継続的な自動探索の運用価値が見込めるとき。 |
+| **週次 CI ファジング**（専用 workflow ＋ bash ランナー ＋ 成果物管理） | 小規模な入力パーサ少数に対し、YAML/スクリプト保守・[verify.yml](../.github/workflows/verify.yml) のイメージビルド誘発・成果物トリアージ運用のコストが過大。手元の短時間探索＋`testdata/fuzz` 回帰で十分飽和する。 | 非自明な外部入力パーサ・秘匿境界の Fuzz 対象が **3 件以上** になり、継続的な自動探索の運用価値が見込めるとき。 |
 | **外部 PBT ライブラリ**（`rapid` 等） | 推移依存の増加と `internal/attendance` の stdlib-only 制約（[architecture.md](./architecture.md)）に反する。現在のドメインは全列挙・決定的シード・標準 Fuzz で十分にカバーできる。 | 状態機械モデル（ランダム操作列の生成と自動シュリンク）なしでは表現・保守が困難な複雑な状態遷移が現れたとき。 |
 | **CI での `-race` 必須化** | 現行 `Verify` は本番と同一の `CGO_ENABLED=0` を維持する。並行制御の不変条件は `testing/synctest` と同期点明示テストで検証し、手元での任意実行で補完できる。 | `internal/bot` や `internal/discord` の並行構造が複雑化し、データ競合リスクが高まったとき（`CGO_ENABLED=1` の別ジョブとして評価）。 |
